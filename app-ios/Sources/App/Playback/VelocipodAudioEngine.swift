@@ -174,6 +174,7 @@ final class VelocipodAudioEngine: AudioPlaybackEngineProtocol {
         flushToken += 1
         pendingPositionFrame = frame
         finished = false
+        graph.timePitch.reset()
         producer.seek(to: frame, bypassSkipAtTarget: bypassSkipAtStart, flushToken: flushToken)
         publish()
     }

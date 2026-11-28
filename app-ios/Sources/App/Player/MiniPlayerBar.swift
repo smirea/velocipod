@@ -48,13 +48,13 @@ struct MiniPlayerBar: View {
                 Button {
                     session.togglePlayPause()
                 } label: {
-                    Image(systemName: session.snapshot.isPlaying ? "pause.fill" : "play.fill")
+                    Image(systemName: session.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 18, weight: .semibold))
                         .frame(width: 32, height: 32)
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(session.snapshot.isPlaying ? "Pause" : "Play")
+                .accessibilityLabel(session.isPlaying ? "Pause" : "Play")
 
                 if !isInline {
                     Button {

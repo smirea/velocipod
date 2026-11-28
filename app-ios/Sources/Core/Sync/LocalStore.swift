@@ -43,6 +43,10 @@ final class LocalStore {
                     state TEXT NOT NULL DEFAULT 'queued',
                     is_pinned INTEGER NOT NULL DEFAULT 0,
                     is_manual_download INTEGER NOT NULL DEFAULT 0,
+                    user_removed INTEGER NOT NULL DEFAULT 0,
+                    evicted_for_space_bytes INTEGER,
+                    retry_count INTEGER NOT NULL DEFAULT 0,
+                    next_retry_at TEXT,
                     downloaded_at TEXT,
                     measured_lufs REAL,
                     true_duration_seconds REAL,
@@ -50,6 +54,20 @@ final class LocalStore {
                     error_message TEXT
                 )
             """)
+            // Additive upgrades for existing device installs created before these columns existed.
+            let existingCols = Set(try Row.fetchAll(db, sql: "PRAGMA table_info(local_media)").compactMap { $0["name"] as String? })
+            if !existingCols.contains("user_removed") {
+                try db.execute(sql: "ALTER TABLE local_media ADD COLUMN user_removed INTEGER NOT NULL DEFAULT 0")
+            }
+            if !existingCols.contains("evicted_for_space_bytes") {
+                try db.execute(sql: "ALTER TABLE local_media ADD COLUMN evicted_for_space_bytes INTEGER")
+            }
+            if !existingCols.contains("retry_count") {
+                try db.execute(sql: "ALTER TABLE local_media ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0")
+            }
+            if !existingCols.contains("next_retry_at") {
+                try db.execute(sql: "ALTER TABLE local_media ADD COLUMN next_retry_at TEXT")
+            }
             try db.execute(sql: """
                 CREATE TABLE IF NOT EXISTS local_playback_position (
                     media_id TEXT PRIMARY KEY,

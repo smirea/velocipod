@@ -13,7 +13,7 @@ struct StorageItem: Identifiable, Hashable, Sendable {
     var id: String { local.mediaId }
 
     static let all = DatabaseQuery<[StorageItem]>([]) { db in
-        let locals = try LocalMedia.fetchAll(db)
+        let locals = try LocalMedia.fetchAll(db, sql: "SELECT * FROM local_media WHERE state != 'removed'")
         let ids = locals.map(\.mediaId)
         let books = Dictionary(try Audiobook.fetchAll(db, keys: ids).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let episodes = Dictionary(try Episode.fetchAll(db, keys: ids).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -403,6 +403,7 @@ struct ActiveDownloadRow: View {
         case .queued: downloadCenter.onWiFi ? "Waiting to download" : "Waiting for Wi-Fi"
         case .downloading: "Starting…"
         case .downloaded: "Downloaded"
+        case .removed: "Removed"
         }
     }
 }

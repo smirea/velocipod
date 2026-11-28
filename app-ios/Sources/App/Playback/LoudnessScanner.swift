@@ -45,10 +45,22 @@ enum LoudnessScanner {
         let fromAsset = await assetChapters(fileURL: fileURL, durationSeconds: durationSeconds)
         if !fromAsset.isEmpty { return fromAsset }
         guard let data = try? Data(contentsOf: fileURL, options: .alwaysMapped) else { return [] }
-        if fileURL.pathExtension.lowercased() == "mp3" {
+        // Sniff magic bytes because downloaded episodes use `.audio` rather than `.mp3`/`.m4a`.
+        if isMP3(data: data, fileURL: fileURL) {
             return ChapterParser.parseID3Chapters(from: data)
         }
         return ChapterParser.parseNeroChpl(from: data, totalDurationSeconds: durationSeconds)
+    }
+
+    private static func isMP3(data: Data, fileURL: URL) -> Bool {
+        if fileURL.pathExtension.lowercased() == "mp3" { return true }
+        guard data.count >= 3 else { return false }
+        let b0 = data[data.startIndex]
+        let b1 = data[data.startIndex + 1]
+        let b2 = data[data.startIndex + 2]
+        if b0 == 0x49 && b1 == 0x44 && b2 == 0x33 { return true } // "ID3"
+        if b0 == 0xFF && (b1 & 0xE0) == 0xE0 { return true } // MPEG sync
+        return false
     }
 
     private static func assetChapters(fileURL: URL, durationSeconds: Double) async -> [MediaChapter] {

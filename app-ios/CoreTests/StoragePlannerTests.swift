@@ -198,4 +198,53 @@ struct StoragePlannerTests {
         onWiFi.onWiFi = true
         #expect(Set(StoragePlanner.plan(onWiFi).toDownload.map(\.mediaId)) == ["bookAllow", "bookInherit", "cellEp", "wifiEp"])
     }
+
+    @Test("In-flight received bytes are not double-counted against free space")
+    func inFlightBytesNotDoubleCounted() {
+        let input = StoragePlannerInput(
+            audiobooks: [book("existing", bytes: 500 * MB), book("downloading", bytes: 1 * GB)],
+            states: ["existing": inProgress("existing"), "downloading": inProgress("downloading")],
+            localMedia: [
+                "existing": downloaded("existing", bytes: 500 * MB),
+                "downloading": LocalMedia(mediaId: "downloading", mediaKind: .audiobook, sizeBytes: 1 * GB, state: .downloading),
+            ],
+            availableDiskBytes: 2 * GB + 300 * MB,
+            inFlightReceivedBytes: ["downloading": 800 * MB],
+            onWiFi: true
+        )
+        let plan = StoragePlanner.plan(input)
+        // Remaining for "downloading" is 200 MB, which fits in the 300 MB above the 2 GB floor -> zero evictions.
+        #expect(plan.toEvict.isEmpty)
+    }
+
+    @Test("User-removed items, failed retries under backoff, and space-evicted items with small catalog estimates do not thrash")
+    func tombstonesAndRetryBackoff() {
+        var settings = StorageSettings()
+        settings.budgetBytes = 100 * MB
+        let show = Podcast(id: "p", feedUrl: "https://p", title: "P", createdAt: epoch.addingTimeInterval(-10 * 86400))
+        let removedEp = episode("removed", podcast: "p", bytes: 20 * MB, daysAgo: 0)
+        let failedBackoff = episode("backoff", podcast: "p", bytes: 20 * MB, daysAgo: 1)
+        let evictedRealBig = episode("big", podcast: "p", bytes: 10 * MB, daysAgo: 2)
+        let input = StoragePlannerInput(
+            settings: settings,
+            podcasts: [show],
+            episodes: [removedEp, failedBackoff, evictedRealBig],
+            localMedia: [
+                "removed": LocalMedia(mediaId: "removed", mediaKind: .episode, state: .removed, userRemoved: true),
+                "backoff": LocalMedia(
+                    mediaId: "backoff", mediaKind: .episode, state: .failed, retryCount: 2,
+                    nextRetryAt: epoch.addingTimeInterval(600)
+                ),
+                "big": LocalMedia(
+                    mediaId: "big", mediaKind: .episode, sizeBytes: 110 * MB, state: .removed,
+                    evictedForSpaceBytes: 110 * MB
+                ),
+            ],
+            availableDiskBytes: 100 * GB,
+            onWiFi: true,
+            now: epoch
+        )
+        let plan = StoragePlanner.plan(input)
+        #expect(plan.toDownload.isEmpty)
+    }
 }

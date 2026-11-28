@@ -11,6 +11,7 @@ struct StoragePlannerInput: Sendable {
     var queueItemIds: [String]
     var activeMediaId: String?
     var availableDiskBytes: Int64
+    var inFlightReceivedBytes: [String: Int64]
     var onWiFi: Bool
     var now: Date
 
@@ -25,6 +26,7 @@ struct StoragePlannerInput: Sendable {
         queueItemIds: [String] = [],
         activeMediaId: String? = nil,
         availableDiskBytes: Int64,
+        inFlightReceivedBytes: [String: Int64] = [:],
         onWiFi: Bool,
         now: Date = .now
     ) {
@@ -38,6 +40,7 @@ struct StoragePlannerInput: Sendable {
         self.queueItemIds = queueItemIds
         self.activeMediaId = activeMediaId
         self.availableDiskBytes = availableDiskBytes
+        self.inFlightReceivedBytes = inFlightReceivedBytes
         self.onWiFi = onWiFi
         self.now = now
     }
@@ -130,6 +133,9 @@ enum StoragePlanner {
     /// Rough 128 kbps estimate for feeds that omit `enclosure length`, so unknown sizes still count against the cap.
     static let estimatedBytesPerSecond: Double = 16_000
     static let fallbackEpisodeBytes: Int64 = 60 * 1024 * 1024
+    /// Extra slack required before re-downloading an item that was previously evicted for space.
+    static let reAdmitMarginBytes: Int64 = 32 * 1024 * 1024
+    static let maxAutoRetries = 4
 
     private struct Item {
         let id: String
@@ -211,13 +217,19 @@ enum StoragePlanner {
         let downloaded = input.localMedia.values.filter { $0.state == .downloaded }
         let inFlight = input.localMedia.values.filter { $0.state == .downloading }
         let usedBytes = downloaded.reduce(Int64(0)) { $0 + max(0, $1.sizeBytes) }
-        let reservedBytes = inFlight.reduce(Int64(0)) { $0 + max($1.sizeBytes, items[$1.mediaId]?.catalogBytes ?? 0) }
+        // Only reserve remaining bytes of in-flight transfers because `availableDiskBytes` already dropped
+        // by whatever URLSession has written to disk so far.
+        let reservedBytes = inFlight.reduce(Int64(0)) { total, row in
+            let expected = max(row.sizeBytes, items[row.mediaId]?.catalogBytes ?? 0)
+            let received = max(0, input.inFlightReceivedBytes[row.mediaId] ?? 0)
+            return total + max(0, expected - received)
+        }
         let diskCap = usedBytes + max(0, input.availableDiskBytes - input.settings.freeSpaceFloorBytes)
         let cap = min(input.settings.budgetBytes ?? .max, diskCap)
 
         // Retention: delegate podcast keep-limit, auto-delete, and auto-download rules to PodcastRetentionPlanner
         // so there is a single source of truth. Orphans stay until space is needed to avoid mid-snapshot wipes.
-        var protectedIds = Set(input.queueItemIds)
+        var protectedIds = Set(input.queueItemIds.filter { !(input.states[$0]?.isFinished ?? false) })
         if let active = input.activeMediaId { protectedIds.insert(active) }
         let retention = PodcastRetentionPlanner.plan(
             podcasts: input.podcasts,
@@ -277,10 +289,17 @@ enum StoragePlanner {
             if let local, local.state == .downloaded || local.state == .downloading { continue }
             guard let source = item.source else { continue }
             let r = rank(item.id)
+            if r.protection != .active {
+                if local?.userRemoved == true { continue }
+                if let local, local.state == .failed {
+                    if local.retryCount >= Self.maxAutoRetries { continue }
+                    if let nextRetry = local.nextRetryAt, nextRetry > input.now { continue }
+                }
+            }
             let reason: StorageCandidate.Reason
             if r.protection == .active {
                 reason = .active
-            } else if local != nil {
+            } else if let local, local.state == .queued || local.state == .failed || local.isPinned {
                 reason = .requested
             } else if r.isFinished {
                 continue
@@ -294,9 +313,15 @@ enum StoragePlanner {
                 continue
             }
             if !input.onWiFi, !item.allowsCellular { continue }
-            let size = max(local?.sizeBytes ?? 0, item.catalogBytes)
+            let knownSize = max(local?.evictedForSpaceBytes ?? 0, max(local?.sizeBytes ?? 0, item.catalogBytes))
+            // If this item was previously evicted for space (measured size > catalog estimate), only re-admit
+            // once there is genuine slack beyond its remembered size + hysteresis margin.
+            if r.protection == .none, let evictedSize = local?.evictedForSpaceBytes, evictedSize > 0 {
+                let requiredSlack = max(knownSize, evictedSize) + Self.reAdmitMarginBytes
+                if cap - committed < requiredSlack { continue }
+            }
             wanted.append(StorageCandidate(
-                mediaId: item.id, mediaKind: item.kind, sizeBytes: size, source: source,
+                mediaId: item.id, mediaKind: item.kind, sizeBytes: knownSize, source: source,
                 rank: r, reason: reason, allowsCellular: item.allowsCellular
             ))
         }

@@ -63,9 +63,17 @@ enum PodcastRetentionPlanner {
             if autoDownload {
                 let newestId = showEpisodes.first?.id
                 for episode in window where episode.publishedAt >= podcast.createdAt || episode.id == newestId {
-                    switch localMedia[episode.id]?.state {
-                    case .downloaded, .downloading, .queued: continue
-                    case .failed, nil: downloads.append((episode.id, overrides.priority, episode.publishedAt))
+                    let local = localMedia[episode.id]
+                    if local?.userRemoved == true { continue }
+                    switch local?.state {
+                    case .downloaded, .downloading, .queued:
+                        continue
+                    case .failed:
+                        if let local, local.retryCount >= StoragePlanner.maxAutoRetries { continue }
+                        if let nextRetry = local?.nextRetryAt, nextRetry > now { continue }
+                        downloads.append((episode.id, overrides.priority, episode.publishedAt))
+                    case .removed, nil:
+                        downloads.append((episode.id, overrides.priority, episode.publishedAt))
                     }
                 }
             }

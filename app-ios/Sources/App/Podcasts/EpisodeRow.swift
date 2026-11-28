@@ -169,15 +169,23 @@ struct EpisodeRow: View {
         if isActive { parts.append(isPlaying ? "Now playing" : "Paused") }
         if let downloadProgress { parts.append("Downloading \(Int(downloadProgress * 100)) percent") }
         else if isDownloaded { parts.append("Downloaded") }
+        else if local?.state == .failed { parts.append("Download failed") }
         return parts.joined(separator: ", ")
     }
 
     private func togglePlayed() {
         let markPlayed = !isPlayed
-        store.updateMediaState(id: item.id, kind: item.mediaKind) { state in
+        let itemId = item.id
+        store.updateMediaState(id: itemId, kind: item.mediaKind) { state in
             state.isFinished = markPlayed
             state.finishedAt = markPlayed ? .now : nil
             if markPlayed { state.positionSeconds = 0 }
+        }
+        if markPlayed {
+            store.modify(Playlist.self, id: Playlist.queueID) { queue in
+                queue.itemIds.removeAll { $0 == itemId }
+                queue.updatedAt = .now
+            }
         }
     }
 }

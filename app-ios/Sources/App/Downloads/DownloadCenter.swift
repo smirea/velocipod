@@ -5,6 +5,7 @@ import ImageIO
 import Network
 import Observation
 import os
+import Synchronization
 import UniformTypeIdentifiers
 
 /// Owns every device download: background `URLSession` transfers for episodes and books, the storage budget
@@ -27,6 +28,7 @@ final class DownloadCenter: DownloadCenterProtocol {
     /// Wired to the player so the playing item is never evicted.
     @ObservationIgnored var activeMediaIdProvider: @MainActor () -> String? = { nil }
     @ObservationIgnored var onDownloadFinished: ((String) -> Void)?
+    @ObservationIgnored var onDownloadFailed: ((String, String) -> Void)?
 
     @ObservationIgnored private let store: LocalStore
     @ObservationIgnored private let delegate = SessionDelegate()
@@ -34,6 +36,8 @@ final class DownloadCenter: DownloadCenterProtocol {
     @ObservationIgnored private var cellularSession: URLSession?
     @ObservationIgnored private var tasks: [String: URLSessionDownloadTask] = [:]
     @ObservationIgnored private var coverTasks: [String: Task<URL?, Never>] = [:]
+    @ObservationIgnored private var loudnessQueue: [(mediaId: String, kind: MediaKind)] = []
+    @ObservationIgnored private var loudnessScanTask: Task<Void, Never>?
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
     @ObservationIgnored private var maintenanceRunning = false
     @ObservationIgnored private var lastMaintenanceAt = Date.distantPast
@@ -160,8 +164,15 @@ final class DownloadCenter: DownloadCenterProtocol {
                     store.deleteLocalMedia(mediaId: row.mediaId)
                 }
             case .downloading where tasks[row.mediaId] == nil:
-                row.state = .queued
-                store.saveLocalMedia(row)
+                if let size, size > 0, row.sizeBytes > 0, size >= row.sizeBytes {
+                    row.state = .downloaded
+                    row.sizeBytes = size
+                    row.downloadedAt = row.downloadedAt ?? .now
+                    store.saveLocalMedia(row)
+                } else {
+                    row.state = .queued
+                    store.saveLocalMedia(row)
+                }
             default:
                 break
             }
@@ -196,9 +207,12 @@ final class DownloadCenter: DownloadCenterProtocol {
             Self.log.error("No download source for \(item.id, privacy: .public)")
             return
         }
+        if manual, item.mediaKind == .episode {
+            store.updateMediaState(id: item.id, kind: .episode) { $0.isManuallyAdded = true }
+        }
         enqueue(
             mediaId: item.id, kind: item.mediaKind, source: source, expectedBytes: item.audioSizeBytes,
-            allowsCellular: item.allowsCellular || allowCellularOverride, manual: manual
+            allowsCellular: item.allowsCellular || allowCellularOverride, manual: manual, resetOverrides: manual
         )
     }
 
@@ -208,30 +222,56 @@ final class DownloadCenter: DownloadCenterProtocol {
         try? FileManager.default.removeItem(at: resumeDataURL(mediaId))
         store.write { db in
             guard var row = try LocalMedia.fetchOne(db, key: mediaId), row.state != .downloaded else { return }
-            if row.isPinned {
-                row.isPinned = false
-                row.state = .failed
-                row.errorMessage = "Cancelled"
-                try row.save(db)
-            } else {
-                _ = try LocalMedia.deleteOne(db, key: mediaId)
-            }
+            row.isPinned = false
+            row.isManualDownload = false
+            row.userRemoved = true
+            row.state = .removed
+            row.errorMessage = nil
+            try row.save(db)
         }
     }
 
     func removeLocalFile(mediaId: String, kind: MediaKind) {
+        removeLocalFile(mediaId: mediaId, kind: kind, userRemoved: true, evictedForSpaceBytes: nil)
+    }
+
+    private func removeLocalFile(
+        mediaId: String,
+        kind: MediaKind,
+        userRemoved: Bool,
+        evictedForSpaceBytes: Int64?
+    ) {
         tasks.removeValue(forKey: mediaId)?.cancel()
         activeProgress[mediaId] = nil
         let fm = FileManager.default
-        try? fm.removeItem(at: LocalMedia.fileURL(mediaId: mediaId, mediaKind: kind))
+        let fileURL = LocalMedia.fileURL(mediaId: mediaId, mediaKind: kind)
+        let actualSize = (try? fm.attributesOfItem(atPath: fileURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+        try? fm.removeItem(at: fileURL)
         try? fm.removeItem(at: resumeDataURL(mediaId))
-        store.deleteLocalMedia(mediaId: mediaId)
+        store.write { db in
+            var row = try LocalMedia.fetchOne(db, key: mediaId) ?? LocalMedia(mediaId: mediaId, mediaKind: kind)
+            row.state = .removed
+            row.isPinned = false
+            row.isManualDownload = false
+            row.userRemoved = userRemoved
+            if let evictedForSpaceBytes {
+                row.evictedForSpaceBytes = max(evictedForSpaceBytes, max(actualSize, row.sizeBytes))
+            }
+            row.errorMessage = nil
+            try row.save(db)
+        }
     }
 
     func setPinned(_ pinned: Bool, mediaId: String, kind: MediaKind) {
         let write = store.write { db -> Bool in
             if var row = try LocalMedia.fetchOne(db, key: mediaId) {
                 row.isPinned = pinned
+                if pinned {
+                    row.userRemoved = false
+                    row.retryCount = 0
+                    row.nextRetryAt = nil
+                    if row.state == .removed || row.state == .failed { row.state = .queued }
+                }
                 try row.save(db)
                 return pinned && row.state != .downloaded && row.state != .downloading
             }
@@ -260,6 +300,7 @@ final class DownloadCenter: DownloadCenterProtocol {
             Self.log.error("Storage maintenance read failed: \(String(describing: error))")
             return
         }
+        let inFlightReceived = tasks.mapValues { max(Int64(0), $0.countOfBytesReceived) }
         let input = StoragePlannerInput(
             settings: snapshot.settings.storage,
             podcastSettings: snapshot.settings.podcasts,
@@ -271,26 +312,41 @@ final class DownloadCenter: DownloadCenterProtocol {
             queueItemIds: snapshot.queue,
             activeMediaId: activeMediaIdProvider(),
             availableDiskBytes: availableDiskBytes,
+            inFlightReceivedBytes: inFlightReceived,
             onWiFi: onWiFi
         )
         let plan = StoragePlanner.plan(input)
         lastPlan = plan
         for eviction in plan.toEvict {
             Self.log.info("Evicting \(eviction.mediaId, privacy: .public) (\(eviction.reason.rawValue, privacy: .public))")
-            removeLocalFile(mediaId: eviction.mediaId, kind: eviction.mediaKind)
+            removeLocalFile(
+                mediaId: eviction.mediaId,
+                kind: eviction.mediaKind,
+                userRemoved: false,
+                evictedForSpaceBytes: eviction.reason == .overBudget ? eviction.sizeBytes : nil
+            )
         }
         for candidate in plan.toDownload where tasks[candidate.mediaId] == nil {
             enqueue(
                 mediaId: candidate.mediaId, kind: candidate.mediaKind, source: candidate.source,
                 expectedBytes: candidate.sizeBytes, allowsCellular: candidate.allowsCellular,
-                manual: input.localMedia[candidate.mediaId]?.isManualDownload ?? false
+                manual: input.localMedia[candidate.mediaId]?.isManualDownload ?? false,
+                resetOverrides: false
             )
         }
     }
 
     // MARK: - Transfers
 
-    private func enqueue(mediaId: String, kind: MediaKind, source: StorageSource, expectedBytes: Int64, allowsCellular: Bool, manual: Bool) {
+    private func enqueue(
+        mediaId: String,
+        kind: MediaKind,
+        source: StorageSource,
+        expectedBytes: Int64,
+        allowsCellular: Bool,
+        manual: Bool,
+        resetOverrides: Bool
+    ) {
         guard tasks[mediaId] == nil else { return }
         guard let session = allowsCellular ? cellularSession : wifiSession else {
             Self.log.error("DownloadCenter.start() was not called before download \(mediaId, privacy: .public)")
@@ -316,6 +372,12 @@ final class DownloadCenter: DownloadCenterProtocol {
             var row = try LocalMedia.fetchOne(db, key: mediaId) ?? LocalMedia(mediaId: mediaId, mediaKind: kind)
             row.state = .downloading
             row.isManualDownload = row.isManualDownload || manual
+            if resetOverrides {
+                row.userRemoved = false
+                row.evictedForSpaceBytes = nil
+                row.retryCount = 0
+                row.nextRetryAt = nil
+            }
             row.errorMessage = nil
             if row.sizeBytes == 0 { row.sizeBytes = max(0, expectedBytes) }
             try row.save(db)
@@ -353,6 +415,10 @@ final class DownloadCenter: DownloadCenterProtocol {
             row.state = .downloaded
             row.sizeBytes = sizeBytes
             row.downloadedAt = .now
+            row.retryCount = 0
+            row.nextRetryAt = nil
+            row.userRemoved = false
+            row.evictedForSpaceBytes = nil
             row.errorMessage = nil
             try row.save(db)
         }
@@ -360,25 +426,31 @@ final class DownloadCenter: DownloadCenterProtocol {
             _ = try? await write.value
             onDownloadFinished?(ref.mediaId)
             if ref.kind == .episode {
-                scheduleLoudnessScan(mediaId: ref.mediaId, kind: ref.kind)
+                enqueueLoudnessScan(mediaId: ref.mediaId, kind: ref.kind)
             }
         }
     }
 
-    private func scheduleLoudnessScan(mediaId: String, kind: MediaKind) {
-        let fileURL = LocalMedia.fileURL(mediaId: mediaId, mediaKind: kind)
-        let store = self.store
-        Task.detached(priority: .utility) {
-            guard let scan = try? await LoudnessScanner.scan(fileURL: fileURL) else { return }
-            await MainActor.run {
-                store.write { db in
-                    guard var row = try LocalMedia.fetchOne(db, key: mediaId) else { return }
-                    row.measuredLufs = scan.integratedLufs
-                    if scan.durationSeconds > 0 { row.trueDurationSeconds = scan.durationSeconds }
-                    if !scan.chapters.isEmpty { row.localChapters = scan.chapters }
-                    try row.save(db)
+    /// Serializes post-download full-file decodes so simultaneous podcast downloads never thrash CPU/disk.
+    private func enqueueLoudnessScan(mediaId: String, kind: MediaKind) {
+        guard !loudnessQueue.contains(where: { $0.mediaId == mediaId }) else { return }
+        loudnessQueue.append((mediaId, kind))
+        guard loudnessScanTask == nil else { return }
+        loudnessScanTask = Task { [weak self] in
+            while let self, !self.loudnessQueue.isEmpty {
+                let next = self.loudnessQueue.removeFirst()
+                let fileURL = LocalMedia.fileURL(mediaId: next.mediaId, mediaKind: next.kind)
+                if let scan = try? await LoudnessScanner.scan(fileURL: fileURL) {
+                    self.store.write { db in
+                        guard var row = try LocalMedia.fetchOne(db, key: next.mediaId) else { return }
+                        row.measuredLufs = scan.integratedLufs
+                        if scan.durationSeconds > 0 { row.trueDurationSeconds = scan.durationSeconds }
+                        if !scan.chapters.isEmpty { row.localChapters = scan.chapters }
+                        try row.save(db)
+                    }
                 }
             }
+            self?.loudnessScanTask = nil
         }
     }
 
@@ -391,9 +463,13 @@ final class DownloadCenter: DownloadCenterProtocol {
         store.write { db in
             guard var row = try LocalMedia.fetchOne(db, key: ref.mediaId), row.state != .downloaded else { return }
             row.state = .failed
+            row.retryCount += 1
+            let backoffSeconds = min(4.0 * 3600.0, 300.0 * pow(3.0, Double(max(0, row.retryCount - 1))))
+            row.nextRetryAt = Date.now.addingTimeInterval(backoffSeconds)
             row.errorMessage = message
             try row.save(db)
         }
+        onDownloadFailed?(ref.mediaId, message)
     }
 
     fileprivate func sessionDidFinishEvents(_ identifier: String?) {
@@ -553,21 +629,36 @@ private struct TaskRef: CustomStringConvertible, Sendable {
 /// `owner` is assigned once in `DownloadCenter.init`, before either session exists, and never again.
 private final class SessionDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     weak var owner: DownloadCenter?
+    private let lastReported = Mutex<[String: Double]>([:])
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData _: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         guard let ref = TaskRef(downloadTask.taskDescription) else { return }
         let expected = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : downloadTask.countOfBytesClientExpectsToReceive
         guard expected > 0 else { return }
         let fraction = min(1, Double(totalBytesWritten) / Double(expected))
+        let shouldSend = lastReported.withLock { map -> Bool in
+            let prev = map[ref.mediaId] ?? -1
+            if fraction < 1 && fraction - prev < 0.01 { return false }
+            map[ref.mediaId] = fraction
+            return true
+        }
+        guard shouldSend else { return }
         Task { @MainActor [owner] in owner?.didProgress(ref, fraction: fraction) }
     }
 
     /// The temp file is deleted when this returns, so it is moved synchronously here.
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let ref = TaskRef(downloadTask.taskDescription) else { return }
-        let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 200
+        lastReported.withLock { $0[ref.mediaId] = nil }
+        let http = downloadTask.response as? HTTPURLResponse
+        let status = http?.statusCode ?? 200
         guard (200..<300).contains(status) else {
             Task { @MainActor [owner] in owner?.didFail(ref, message: "HTTP \(status)", resumeData: nil, cancelled: false) }
+            return
+        }
+        // Guard against captive portals or error pages returning HTTP 200 text/html.
+        if let mime = http?.mimeType?.lowercased(), mime.hasPrefix("text/") {
+            Task { @MainActor [owner] in owner?.didFail(ref, message: "Unexpected content type \(mime)", resumeData: nil, cancelled: false) }
             return
         }
         var destination = LocalMedia.fileURL(mediaId: ref.mediaId, mediaKind: ref.kind)

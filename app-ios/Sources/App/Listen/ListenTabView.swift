@@ -439,6 +439,10 @@ struct ListenTabView<Artwork: View>: View {
                     $0.finishedAt = .now
                     $0.positionSeconds = 0
                 }
+                store.modify(Playlist.self, id: Playlist.queueID) { queue in
+                    queue.itemIds.removeAll { $0 == item.id }
+                    queue.updatedAt = .now
+                }
             },
         ]
         if local?.state == .downloaded {

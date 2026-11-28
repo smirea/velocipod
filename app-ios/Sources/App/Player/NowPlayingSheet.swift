@@ -151,6 +151,8 @@ struct NowPlayingSheet: View {
                         }
                     )
                     .tint(Theme.accent)
+                    .accessibilityLabel("Playback position")
+                    .accessibilityValue("\(Formatters.clock(position)) of \(Formatters.clock(duration))")
 
                     HStack {
                         Text(Formatters.clock(position))
@@ -246,6 +248,7 @@ struct NowPlayingSheet: View {
             }
             .padding(.top, 8)
         }
+        .feedback("PlayerPane", data: item.title)
     }
 
     // MARK: - Chapters & Bookmarks Pane
@@ -257,7 +260,8 @@ struct NowPlayingSheet: View {
     // MARK: - Info & PDF Pane
 
     private func infoPane(item: PlayableItem) -> some View {
-        ScrollView {
+        let readableNotes = Formatters.showNotes(item.summary)
+        return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(item.title).font(AppFont.sectionTitle)
@@ -283,8 +287,8 @@ struct NowPlayingSheet: View {
                     }
                 }
 
-                if !item.summary.isEmpty {
-                    Text(item.summary)
+                if !readableNotes.isEmpty {
+                    Text(readableNotes)
                         .font(.body)
                         .foregroundStyle(Theme.textPrimary)
                         .textSelection(.enabled)
@@ -292,6 +296,7 @@ struct NowPlayingSheet: View {
             }
             .padding(Theme.margin)
         }
+        .feedback("InfoPane", data: item.title)
     }
 
     private func statChip(_ label: String, _ value: String) -> some View {
@@ -325,18 +330,25 @@ struct NowPlayingSheet: View {
                                 let stepped = (newSpeed * 20).rounded() / 20
                                 var updated = config
                                 updated.speed = stepped
-                                session.applyLiveConfig(updated, persistScope: .item)
+                                session.applyLiveConfig(updated, changed: .speed, persistScope: nil)
                             }
                         ),
                         in: 0.5...3.0,
-                        step: 0.05
+                        step: 0.05,
+                        onEditingChanged: { editing in
+                            if !editing, let current = session.currentItem?.effectiveConfig {
+                                session.applyLiveConfig(current, changed: .speed, persistScope: .item)
+                            }
+                        }
                     )
+                    .accessibilityLabel("Playback speed")
+                    .accessibilityValue(Formatters.speed(config.speed))
                     HStack(spacing: 8) {
                         ForEach([1.0, 1.25, 1.5, 1.75, 2.0], id: \.self) { preset in
                             Button(Formatters.speed(preset)) {
                                 var updated = config
                                 updated.speed = preset
-                                session.applyLiveConfig(updated, persistScope: .item)
+                                session.applyLiveConfig(updated, changed: .speed, persistScope: .item)
                             }
                             .chipButton()
                         }
@@ -350,7 +362,7 @@ struct NowPlayingSheet: View {
                     set: { strength in
                         var updated = config
                         updated.smartSpeed = strength
-                        session.applyLiveConfig(updated, persistScope: .item)
+                        session.applyLiveConfig(updated, changed: .smartSpeed, persistScope: .item)
                     }
                 )) {
                     Text("Off").tag(SmartSpeedAnalyzer.Strength.off)
@@ -364,7 +376,7 @@ struct NowPlayingSheet: View {
                     set: { enabled in
                         var updated = config
                         updated.voiceBoost = enabled
-                        session.applyLiveConfig(updated, persistScope: .item)
+                        session.applyLiveConfig(updated, changed: .voiceBoost, persistScope: .item)
                     }
                 ))
                 .tint(Theme.voiceBoost)
@@ -379,7 +391,7 @@ struct NowPlayingSheet: View {
 
             Section("Save As Global Default") {
                 Button("Use These Effects for All \(item.mediaKind == .audiobook ? "Audiobooks" : "Podcasts")") {
-                    session.applyLiveConfig(config, persistScope: .global)
+                    session.applyLiveConfig(config, changed: .all, persistScope: .global)
                 }
             }
 
@@ -394,6 +406,7 @@ struct NowPlayingSheet: View {
                 }
             }
         }
+        .feedback("EffectsPane", data: Formatters.speed(config.speed))
     }
 
     private var sleepTimerSheet: some View {
@@ -421,6 +434,7 @@ struct NowPlayingSheet: View {
                             }
                         }
                     }
+                    .accessibilityAddTraits(session.sleepTimer == option ? .isSelected : [])
                 }
             }
             .navigationTitle("Sleep Timer")

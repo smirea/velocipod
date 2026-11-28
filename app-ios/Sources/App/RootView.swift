@@ -38,7 +38,7 @@ struct RootView: View {
             onRemoveDownload: { mediaId in downloadCenter.removeLocalFile(mediaId: mediaId, kind: .episode) },
             activeMediaId: session.activeMediaId,
             downloadProgress: downloadCenter.activeProgress,
-            isPlaying: session.snapshot.isPlaying
+            isPlaying: session.isPlaying
         )
     }
 
@@ -73,7 +73,7 @@ struct RootView: View {
                                 bookId: bookId,
                                 downloadCenter: downloadCenter,
                                 activeMediaId: session.activeMediaId,
-                                isPlaying: session.snapshot.isPlaying,
+                                isPlaying: session.isPlaying,
                                 onPlay: { session.play(item: $0) },
                                 onQueueNext: { session.addToQueue($0, playNext: true) },
                                 onPlayFrom: { session.play(item: $0, startAt: $1) }
@@ -92,7 +92,7 @@ struct RootView: View {
                         onRemoveDownload: { mediaId in downloadCenter.removeLocalFile(mediaId: mediaId, kind: .episode) },
                         activeMediaId: session.activeMediaId,
                         downloadProgress: downloadCenter.activeProgress,
-                        isPlaying: session.snapshot.isPlaying
+                        isPlaying: session.isPlaying
                     )
                 }
             }
@@ -104,7 +104,7 @@ struct RootView: View {
                         onQueueNext: { item in session.addToQueue(item, playNext: true) },
                         downloadCenter: downloadCenter,
                         activeMediaId: session.activeMediaId,
-                        isPlaying: session.snapshot.isPlaying,
+                        isPlaying: session.isPlaying,
                         onPlayFrom: { item, pos in session.play(item: item, startAt: pos) }
                     )
                 }

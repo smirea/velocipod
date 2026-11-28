@@ -146,13 +146,25 @@ final class LocalFileByteSource: AudioByteSource, @unchecked Sendable {
 
     private static func typeHint(for url: URL) -> AudioFileTypeID {
         switch url.pathExtension.lowercased() {
-        case "m4b": kAudioFileM4BType
-        case "m4a", "mp4", "aac": kAudioFileM4AType
-        case "mp3": kAudioFileMP3Type
-        case "wav": kAudioFileWAVEType
-        case "caf": kAudioFileCAFType
-        default: 0
+        case "m4b": return kAudioFileM4BType
+        case "m4a", "mp4", "aac": return kAudioFileM4AType
+        case "mp3": return kAudioFileMP3Type
+        case "wav": return kAudioFileWAVEType
+        case "caf": return kAudioFileCAFType
+        default: break
         }
+        // Sniff magic bytes for extension-neutral `.audio` podcast files so AudioFileOpenWithCallbacks
+        // gets an accurate container hint on MP3/M4A/WAV/CAF enclosures.
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return 0 }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 12), header.count >= 4 else { return 0 }
+        let b = [UInt8](header)
+        if b[0] == 0x49, b[1] == 0x44, b[2] == 0x33 { return kAudioFileMP3Type } // "ID3"
+        if b[0] == 0xFF, (b[1] & 0xE0) == 0xE0 { return kAudioFileMP3Type } // MPEG sync
+        if b.count >= 8, b[4] == 0x66, b[5] == 0x74, b[6] == 0x79, b[7] == 0x70 { return kAudioFileM4AType } // "ftyp"
+        if b[0] == 0x52, b[1] == 0x49, b[2] == 0x46, b[3] == 0x46 { return kAudioFileWAVEType } // "RIFF"
+        if b[0] == 0x63, b[1] == 0x61, b[2] == 0x66, b[3] == 0x66 { return kAudioFileCAFType } // "caff"
+        return 0
     }
 
     private static func check(_ status: OSStatus, _ operation: String) throws {

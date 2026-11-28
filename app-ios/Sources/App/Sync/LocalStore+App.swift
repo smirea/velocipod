@@ -20,8 +20,18 @@ extension LocalStore {
             fatalError("Could not open local database at \(LocalDatabase.url.path): \(error)")
         }
         self.init(database: database, client: client)
-        ensureDefaultPlaylists()
         client.start()
         watchSyncSpace()
+        // Never seed default playlists before the first snapshot lands, or a fresh install would overwrite
+        // the server's synced Queue with an empty `put`. Seed only after the first sync if still absent.
+        Task { [weak self] in
+            guard let self else { return }
+            for await syncedAt in Observations({ [client = self.client] in client.lastSyncAt }) {
+                if syncedAt != nil {
+                    self.ensureDefaultPlaylists()
+                    break
+                }
+            }
+        }
     }
 }

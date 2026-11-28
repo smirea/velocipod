@@ -6,6 +6,7 @@ enum LocalDownloadState: String, Codable, Hashable, Sendable {
     case downloading
     case downloaded
     case failed
+    case removed
 }
 
 /// Device-local download metadata stored in the same SQLite database (outside `syncSchema`) so UI views
@@ -20,6 +21,10 @@ struct LocalMedia: FetchableRecord, PersistableRecord, Identifiable, Hashable, S
     var state: LocalDownloadState
     var isPinned: Bool
     var isManualDownload: Bool
+    var userRemoved: Bool
+    var evictedForSpaceBytes: Int64?
+    var retryCount: Int
+    var nextRetryAt: Date?
     var downloadedAt: Date?
     var measuredLufs: Double?
     var trueDurationSeconds: Double?
@@ -33,6 +38,10 @@ struct LocalMedia: FetchableRecord, PersistableRecord, Identifiable, Hashable, S
         state: LocalDownloadState = .queued,
         isPinned: Bool = false,
         isManualDownload: Bool = false,
+        userRemoved: Bool = false,
+        evictedForSpaceBytes: Int64? = nil,
+        retryCount: Int = 0,
+        nextRetryAt: Date? = nil,
         downloadedAt: Date? = nil,
         measuredLufs: Double? = nil,
         trueDurationSeconds: Double? = nil,
@@ -45,6 +54,10 @@ struct LocalMedia: FetchableRecord, PersistableRecord, Identifiable, Hashable, S
         self.state = state
         self.isPinned = isPinned
         self.isManualDownload = isManualDownload
+        self.userRemoved = userRemoved
+        self.evictedForSpaceBytes = evictedForSpaceBytes
+        self.retryCount = retryCount
+        self.nextRetryAt = nextRetryAt
         self.downloadedAt = downloadedAt
         self.measuredLufs = measuredLufs
         self.trueDurationSeconds = trueDurationSeconds
@@ -59,6 +72,10 @@ struct LocalMedia: FetchableRecord, PersistableRecord, Identifiable, Hashable, S
         state = LocalDownloadState(rawValue: row["state"] ?? "queued") ?? .queued
         isPinned = row.flag("is_pinned")
         isManualDownload = row.flag("is_manual_download")
+        userRemoved = row.flag("user_removed")
+        evictedForSpaceBytes = row["evicted_for_space_bytes"]
+        retryCount = row["retry_count"] ?? 0
+        nextRetryAt = try row.instant("next_retry_at", optional: true)
         downloadedAt = try row.instant("downloaded_at", optional: true)
         measuredLufs = row["measured_lufs"]
         trueDurationSeconds = row["true_duration_seconds"]
@@ -73,6 +90,10 @@ struct LocalMedia: FetchableRecord, PersistableRecord, Identifiable, Hashable, S
         container["state"] = state.rawValue
         container["is_pinned"] = isPinned ? 1 : 0
         container["is_manual_download"] = isManualDownload ? 1 : 0
+        container["user_removed"] = userRemoved ? 1 : 0
+        container["evicted_for_space_bytes"] = evictedForSpaceBytes
+        container["retry_count"] = retryCount
+        container["next_retry_at"] = nextRetryAt.map(Instant.text)
         container["downloaded_at"] = downloadedAt.map(Instant.text)
         container["measured_lufs"] = measuredLufs
         container["true_duration_seconds"] = trueDurationSeconds

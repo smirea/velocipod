@@ -30,8 +30,10 @@ final class PlayerSession {
     let downloads: any DownloadCenterProtocol
 
     private(set) var currentItem: PlayableItem?
+    private(set) var isPlaying = false
     private(set) var snapshot = AudioPlaybackSnapshot()
     private(set) var pendingPlayItem: PlayableItem?
+    @ObservationIgnored private var pendingPlayRequestedAt: Date?
     var pendingCellularPrompt: PlayableItem?
     var isNowPlayingPresented = false
 
@@ -51,6 +53,7 @@ final class PlayerSession {
     @ObservationIgnored private var lastSyncedPositionWrite = Date.distantPast
     @ObservationIgnored private var lastSyncedSmartSpeedSaved: Double = 0
     @ObservationIgnored private var lastChapterIndexForSleep: Int?
+    @ObservationIgnored private var lastNowPlayingChapterIndex: Int?
     @ObservationIgnored private var artworkImageCache: (id: String, image: UIImage)?
 
     init(
@@ -167,7 +170,9 @@ final class PlayerSession {
         flushProgressToSync(isFinished: false)
         engine.stop()
         currentItem = nil
+        isPlaying = false
         pendingPlayItem = nil
+        pendingPlayRequestedAt = nil
         cancelSleepTimer()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
@@ -215,7 +220,13 @@ final class PlayerSession {
         }
     }
 
-    func applyLiveConfig(_ config: EffectivePlaybackConfig, persistScope: ConfigPersistScope = .item) {
+    enum ConfigField { case speed, smartSpeed, voiceBoost, all }
+
+    func applyLiveConfig(
+        _ config: EffectivePlaybackConfig,
+        changed: ConfigField = .all,
+        persistScope: ConfigPersistScope? = .item
+    ) {
         guard let existing = currentItem else { return }
         let item = PlayableItem(
             id: existing.id,
@@ -244,19 +255,32 @@ final class PlayerSession {
         engine.updateConfig(config)
         updateNowPlayingInfo()
 
+        guard let persistScope else { return }
         switch persistScope {
         case .item:
             if let podcastId = item.podcastId {
                 store.edit(Podcast.self, id: podcastId) {
-                    $0.overrides.speed = config.speed
-                    $0.overrides.smartSpeed = config.smartSpeed
-                    $0.overrides.voiceBoost = config.voiceBoost
+                    switch changed {
+                    case .speed: $0.overrides.speed = config.speed
+                    case .smartSpeed: $0.overrides.smartSpeed = config.smartSpeed
+                    case .voiceBoost: $0.overrides.voiceBoost = config.voiceBoost
+                    case .all:
+                        $0.overrides.speed = config.speed
+                        $0.overrides.smartSpeed = config.smartSpeed
+                        $0.overrides.voiceBoost = config.voiceBoost
+                    }
                 }
             } else {
                 store.updateMediaState(id: item.id, kind: item.mediaKind) {
-                    $0.overrides.speed = config.speed
-                    $0.overrides.smartSpeed = config.smartSpeed
-                    $0.overrides.voiceBoost = config.voiceBoost
+                    switch changed {
+                    case .speed: $0.overrides.speed = config.speed
+                    case .smartSpeed: $0.overrides.smartSpeed = config.smartSpeed
+                    case .voiceBoost: $0.overrides.voiceBoost = config.voiceBoost
+                    case .all:
+                        $0.overrides.speed = config.speed
+                        $0.overrides.smartSpeed = config.smartSpeed
+                        $0.overrides.voiceBoost = config.voiceBoost
+                    }
                 }
             }
         case .global:
@@ -359,6 +383,7 @@ final class PlayerSession {
             )
         }
         pendingPlayItem = queued
+        pendingPlayRequestedAt = .now
         downloads.download(item: queued, manual: true, allowCellularOverride: allowCellularOverride)
     }
 
@@ -366,13 +391,25 @@ final class PlayerSession {
         flushProgressToSync(isFinished: false)
         lastSyncedSmartSpeedSaved = 0
 
-        let localPos = try? await store.read { db in
-            try LocalPlaybackPosition.fetchOne(db, key: item.id)?.positionSeconds
+        let stored = try? await store.read { db in
+            (
+                localPos: try LocalPlaybackPosition.fetchOne(db, key: item.id),
+                state: try MediaState.fetchOne(db, key: item.id),
+                localMedia: try LocalMedia.fetchOne(db, key: item.id)
+            )
         }
-        let localMedia = try? await store.read { db in
-            try LocalMedia.fetchOne(db, key: item.id)
+        let localMedia = stored?.localMedia
+        let startPosition: Double
+        if let startAt {
+            startPosition = startAt
+        } else if stored?.state?.isFinished == true {
+            startPosition = 0
+        } else if let lp = stored?.localPos, let state = stored?.state {
+            // Prefer whichever cursor was written more recently so rewinds aren't overwritten by older positions.
+            startPosition = lp.updatedAt >= state.updatedAt ? lp.positionSeconds : state.positionSeconds
+        } else {
+            startPosition = stored?.localPos?.positionSeconds ?? stored?.state?.positionSeconds ?? item.initialPositionSeconds
         }
-        let startPosition = startAt ?? max(localPos ?? 0, item.initialPositionSeconds)
         let resolvedLufs = item.integratedLufs ?? localMedia?.measuredLufs
         let resolvedDuration = localMedia?.trueDurationSeconds ?? item.durationSeconds
         let resolvedChapters = item.chapters.isEmpty ? (localMedia?.localChapters ?? []) : item.chapters
@@ -397,8 +434,10 @@ final class PlayerSession {
             )
             currentItem = hydrated
             lastChapterIndexForSleep = activeChapterIndex
+            lastNowPlayingChapterIndex = activeChapterIndex
             pausedAt = nil
             engine.play()
+            isPlaying = true
             loadNowPlayingArtwork(for: hydrated)
             updateNowPlayingInfo()
         } catch {
@@ -411,6 +450,10 @@ final class PlayerSession {
         engine.onSnapshotChange = { [weak self] snap in
             guard let self else { return }
             self.snapshot = snap
+            if self.isPlaying != snap.isPlaying {
+                self.isPlaying = snap.isPlaying
+                self.updateNowPlayingInfo()
+            }
             self.handleTick(snap)
         }
         engine.onDidFinishItem = { [weak self] in
@@ -423,9 +466,20 @@ final class PlayerSession {
         }
         downloads.onDownloadFinished = { [weak self] mediaId in
             guard let self, let pending = self.pendingPlayItem, pending.id == mediaId else { return }
+            let requestedAt = self.pendingPlayRequestedAt ?? .distantPast
             self.pendingPlayItem = nil
+            self.pendingPlayRequestedAt = nil
+            // Only auto-start playback if the app is foreground and the user asked within the last 5 minutes.
+            guard UIApplication.shared.applicationState == .active,
+                  Date.now.timeIntervalSince(requestedAt) <= 300 else { return }
             let fileURL = LocalMedia.fileURL(mediaId: pending.id, mediaKind: pending.mediaKind)
             Task { await self.loadAndStart(item: pending, fileURL: fileURL, startAt: pending.initialPositionSeconds) }
+        }
+        downloads.onDownloadFailed = { [weak self] mediaId, message in
+            guard let self, self.pendingPlayItem?.id == mediaId else { return }
+            self.pendingPlayItem = nil
+            self.pendingPlayRequestedAt = nil
+            self.snapshot.errorMessage = "Download failed: \(message)"
         }
     }
 
@@ -444,16 +498,19 @@ final class PlayerSession {
             flushProgressToSync(isFinished: false)
         }
 
-        // Sleep timer: End of Chapter detection.
-        if sleepTimer == .endOfChapter, let currentIdx = activeChapterIndex {
+        // Sleep timer: End of Chapter detection & chapter-change Now Playing refresh (avoid 10 Hz NPIC spam).
+        let currentIdx = activeChapterIndex
+        if sleepTimer == .endOfChapter, let currentIdx {
             if let prev = lastChapterIndexForSleep, currentIdx > prev {
                 pause()
                 sleepTimer = .off
             }
             lastChapterIndexForSleep = currentIdx
         }
-
-        updateNowPlayingInfo()
+        if currentIdx != lastNowPlayingChapterIndex {
+            lastNowPlayingChapterIndex = currentIdx
+            updateNowPlayingInfo()
+        }
     }
 
     private func handleItemFinished() {
@@ -479,9 +536,26 @@ final class PlayerSession {
     }
 
     private func advanceQueue(after finishedId: String) async {
-        guard let queue = try? await store.read({ try Playlist.queue.fetch($0) }),
-              let nextId = queue.itemIds.first(where: { $0 != finishedId }) else { return }
-        if let nextItem = await buildPlayableItem(mediaId: nextId) {
+        let nextItem: PlayableItem? = try? await store.read { db in
+            guard let queue = try Playlist.queue.fetch(db) else { return nil }
+            let podcasts = try Podcast.fetchAll(db)
+            let episodes = try Episode.fetchAll(db)
+            let audiobooks = try Audiobook.fetchAll(db)
+            let states = Dictionary(try MediaState.fetchAll(db).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let locals = Dictionary(try LocalMedia.fetchAll(db).map { ($0.mediaId, $0) }, uniquingKeysWith: { a, _ in a })
+            let settings = (try? AppSettings.current.fetch(db)) ?? AppSettings()
+            let resolved = SmartPlaylistResolver.resolve(
+                playlist: queue,
+                podcasts: podcasts,
+                episodes: episodes,
+                audiobooks: audiobooks,
+                states: states,
+                localMedia: locals,
+                settings: settings
+            )
+            return resolved.first(where: { $0.id != finishedId })
+        }
+        if let nextItem {
             play(item: nextItem)
         }
     }

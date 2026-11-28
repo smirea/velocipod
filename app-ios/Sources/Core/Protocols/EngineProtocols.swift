@@ -42,6 +42,7 @@ protocol DownloadCenterProtocol: AnyObject {
     var activeProgress: [String: Double] { get }
     var onWiFi: Bool { get }
     var onDownloadFinished: ((String) -> Void)? { get set }
+    var onDownloadFailed: ((String, String) -> Void)? { get set }
 
     func start()
     func download(item: PlayableItem, manual: Bool, allowCellularOverride: Bool)
