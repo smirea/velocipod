@@ -8,8 +8,10 @@
   - Podcasts support Overcast-style global and per-show controls for auto-download, keep latest `N` episodes, auto-delete played, intro/outro skip, priority, and manual/in-progress protection.
 - **Audio processing**: Custom `AVAudioEngine` pipeline (`ByteSource` decoder with `Int64` frames handling 22.05/44.1 kHz cleanly, producer-thread SkipSegment crossfader + Smart Speed + Voice Boost using measured integrated LUFS toward -14 LUFS, lock-free SPSC ring buffer, real-time `AVAudioSourceNode` → `AVAudioUnitTimePitch` → `PeakLimiter`), with separate defaults for podcasts vs. audiobooks and per-show/per-book overrides.
 - **Future ad extraction (do not implement yet)**: Keep `PlayableItem.skipSegments` clean in Swift so future non-destructive ad-skip ranges plug right in without speculative synced schema columns (`sync-engine` is additive-only).
-- **Feedback engine**: `smirea/feedback-engine` (`master`) is enabled in Debug & Release, wired to ProcrastiMate project `a/VelociPod` via shared keychain group `$(AppIdentifierPrefix)com.stefan.shared`, plus optional `POST /api/feedback` GitHub webhook.
+- **Feedback & Observability**:
+  - `smirea/feedback-engine` (`master`) is enabled in Debug & Release, wired to ProcrastiMate project `a/VelociPod` via shared keychain group `$(AppIdentifierPrefix)com.stefan.shared`, plus optional `POST /api/feedback` GitHub webhook.
   - When you build or change a SwiftUI screen, row, card, or chart, follow Feedback's accessibility skill. Read the latest with `gh api repos/smirea/feedback-engine/contents/packages/web/skills/feedback-accessibility/SKILL.md -H 'Accept: application/vnd.github.raw'`.
+  - **Sentry** (org `self-uo7`, `https://us.sentry.io`): `velocipod-worker` (`@sentry/cloudflare` + `@sentry/bun`, production only, `SENTRY_DSN` required in prod) and `velocipod-ios` (`Sentry-Dynamic` 9.30.2 in `Telemetry.swift`, Release device builds only, 0.5 s app hang threshold, full tracing/profiling, dSYMs uploaded automatically by `app-ios/scripts/upload-dsyms`).
 
 # UX
 

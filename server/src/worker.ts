@@ -3,6 +3,7 @@ import type {
   DurableObjectState,
   R2Bucket,
 } from "@cloudflare/workers-types";
+import * as Sentry from "@sentry/cloudflare";
 import { durableDriver, SpaceObject } from "sync-engine/cloudflare";
 import { schema } from "../../shared/db/schema";
 import { handle } from "./api";
@@ -11,6 +12,7 @@ import { parseConfig, type Config, type Settings } from "./config";
 import { errorResponse } from "./http";
 import { mediaRoute } from "./media";
 import { handlePodcasts } from "./podcasts/service";
+import { SENTRY_DEFAULTS, withoutDedupe } from "./sentry";
 import { createSpaceApi } from "./space-api";
 
 const ALARM_INTERVAL_MS = 10 * 60_000;
@@ -91,15 +93,21 @@ class OwnerSpace extends SpaceObject<Env> {
         }
       } catch (err) {
         console.error("Daily backup alarm failed:", err);
+        Sentry.captureException(err);
       }
 
       try {
         const res = await this.api(new Request("https://space/api/podcasts/poll-cron", { method: "POST" }));
         if (res.status !== 501 && !res.ok) {
-          console.error(`Podcast poll alarm answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
+          const body = (await res.text()).slice(0, 200);
+          console.error(`Podcast poll alarm answered ${res.status}: ${body}`);
+          Sentry.captureException(new Error(`Podcast poll alarm answered ${res.status}`), {
+            extra: { status: res.status, body },
+          });
         }
       } catch (err) {
         console.error("Podcast poll alarm failed:", err);
+        Sentry.captureException(err);
       }
     } finally {
       await this.ctx.storage.setAlarm(Date.now() + ALARM_INTERVAL_MS);
@@ -117,6 +125,22 @@ function configOf(env: Env): Config {
   return config;
 }
 
+/** Turns Sentry off if config fails to parse so `fetch` still returns the 500 naming the missing setting. */
+function sentryOptions(env: Env): Sentry.CloudflareOptions {
+  let sentry: Config["sentry"];
+  try {
+    sentry = configOf(env).sentry;
+  } catch {
+    return { enabled: false };
+  }
+  if (!sentry) return { enabled: false };
+  return {
+    ...sentry,
+    ...SENTRY_DEFAULTS,
+    integrations: withoutDedupe,
+  };
+}
+
 const owner = (env: Env) =>
   env.SPACE.get(env.SPACE.idFromName("owner")) as unknown as {
     fetch(input: Request | string, init?: RequestInit): Promise<Response>;
@@ -127,6 +151,7 @@ async function fetch(request: Request, env: Env): Promise<Response> {
     const config = configOf(env);
     return await handle(request, {
       config,
+      report: Sentry,
       media: (req) => mediaRoute(req, env.MEDIA),
       spaceApi: (req) => owner(env).fetch(req),
       engine(req) {
@@ -137,9 +162,10 @@ async function fetch(request: Request, env: Env): Promise<Response> {
     });
   } catch (error) {
     console.error(error);
+    Sentry.captureException(error);
     return errorResponse(500, "Internal error");
   }
 }
 
-export const Space = OwnerSpace;
-export default { fetch };
+export const Space = Sentry.instrumentDurableObjectWithSentry(sentryOptions, OwnerSpace);
+export default Sentry.withSentry(sentryOptions, { fetch } as never);

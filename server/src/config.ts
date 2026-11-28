@@ -1,6 +1,6 @@
 import type { SpaceOptions } from "sync-engine/core";
 
-export const REQUIRED_IN_PRODUCTION = ["OWNER_TOKEN"] as const;
+export const REQUIRED_IN_PRODUCTION = ["OWNER_TOKEN", "SENTRY_DSN"] as const;
 export const OPTIONAL_WORKER_SECRETS = ["GITHUB_TOKEN"] as const;
 
 export const DEV_OWNER_TOKEN = "insecure-local-dev-owner-token";
@@ -20,12 +20,18 @@ type TextSetting =
 
 export type Settings = Partial<Record<TextSetting, string> & Record<SpaceSetting, string | number>>;
 
+/** Sentry project `velocipod-worker`, reported under the server's own environment. Null turns reporting off. */
+export type SentryTarget = { dsn: string; environment: Environment };
+
 export type Config = {
   environment: Environment;
   ownerToken: string;
+  sentry: SentryTarget | null;
   githubToken: string | null;
   space: SpaceOptions;
 };
+
+const DSN = /^https:\/\/[0-9a-f]+@[^/@\s]+\/\d+$/;
 
 export function parseConfig(settings: Settings): Config {
   const read = (key: TextSetting) => settings[key]?.trim() || undefined;
@@ -38,6 +44,10 @@ export function parseConfig(settings: Settings): Config {
     if (missing.length) throw new Error(`Missing production settings: ${missing.join(", ")}`);
     if (read("OWNER_TOKEN") === DEV_OWNER_TOKEN)
       throw new Error("OWNER_TOKEN cannot be the local development token in production");
+  }
+  const dsn = read("SENTRY_DSN");
+  if (environment === "production" && dsn && !DSN.test(dsn)) {
+    throw new Error("SENTRY_DSN is not a Sentry DSN (https://<key>@<host>/<project>)");
   }
   const set = (Object.keys(SPACE_SETTINGS) as SpaceSetting[]).filter((name) =>
     String(settings[name] ?? "").trim(),
@@ -55,6 +65,7 @@ export function parseConfig(settings: Settings): Config {
   return {
     environment,
     ownerToken: read("OWNER_TOKEN") ?? DEV_OWNER_TOKEN,
+    sentry: environment === "production" && dsn ? { dsn, environment } : null,
     githubToken: read("GITHUB_TOKEN") ?? null,
     space,
   };

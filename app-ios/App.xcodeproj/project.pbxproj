@@ -3,12 +3,13 @@
 	archiveVersion = 1;
 	classes = {
 	};
-	objectVersion = 77;
+	objectVersion = 71;
 	objects = {
 
 /* Begin PBXBuildFile section */
 		A00000000000000000000023 /* SyncEngine in Frameworks */ = {isa = PBXBuildFile; productRef = A00000000000000000000021 /* SyncEngine */; };
 		A00000000000000000000024 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = A00000000000000000000022 /* GRDB */; };
+		E00000000000000000000003 /* Sentry-Dynamic in Frameworks */ = {isa = PBXBuildFile; productRef = E00000000000000000000002 /* Sentry-Dynamic */; };
 		FB0000000000000000000003 /* Feedback in Frameworks */ = {isa = PBXBuildFile; productRef = FB0000000000000000000002 /* Feedback */; };
 /* End PBXBuildFile section */
 
@@ -29,6 +30,7 @@
 			files = (
 				A00000000000000000000023 /* SyncEngine in Frameworks */,
 				A00000000000000000000024 /* GRDB in Frameworks */,
+				E00000000000000000000003 /* Sentry-Dynamic in Frameworks */,
 				FB0000000000000000000003 /* Feedback in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -65,6 +67,7 @@
 				A00000000000000000000007 /* Sources */,
 				A00000000000000000000008 /* Frameworks */,
 				A00000000000000000000009 /* Resources */,
+				E00000000000000000000010 /* Upload dSYMs to Sentry */,
 			);
 			buildRules = (
 			);
@@ -78,6 +81,7 @@
 			packageProductDependencies = (
 				A00000000000000000000021 /* SyncEngine */,
 				A00000000000000000000022 /* GRDB */,
+				E00000000000000000000002 /* Sentry-Dynamic */,
 				FB0000000000000000000002 /* Feedback */,
 			);
 			productName = App;
@@ -105,9 +109,9 @@
 			mainGroup = A00000000000000000000002;
 			packageReferences = (
 				A00000000000000000000020 /* XCRemoteSwiftPackageReference "sync-engine" */,
+				E00000000000000000000001 /* XCRemoteSwiftPackageReference "sentry-cocoa" */,
 				FB0000000000000000000001 /* XCRemoteSwiftPackageReference "feedback-engine" */,
 			);
-			preferredProjectObjectVersion = 77;
 			productRefGroup = A00000000000000000000003 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
@@ -128,6 +132,23 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		E00000000000000000000010 /* Upload dSYMs to Sentry */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Resources/DWARF/${TARGET_NAME}",
+			);
+			name = "Upload dSYMs to Sentry";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$SRCROOT/scripts/upload-dsyms\"\n";
+			showEnvVarsInLog = 0;
+		};
 		E00000000000000000000012 /* Check environment */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
@@ -281,6 +302,14 @@
 				kind = branch;
 			};
 		};
+		E00000000000000000000001 /* XCRemoteSwiftPackageReference "sentry-cocoa" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/getsentry/sentry-cocoa";
+			requirement = {
+				kind = exactVersion;
+				version = 9.30.2;
+			};
+		};
 		FB0000000000000000000001 /* XCRemoteSwiftPackageReference "feedback-engine" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/smirea/feedback-engine";
@@ -301,6 +330,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A00000000000000000000020 /* XCRemoteSwiftPackageReference "sync-engine" */;
 			productName = GRDB;
+		};
+		E00000000000000000000002 /* Sentry-Dynamic */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = E00000000000000000000001 /* XCRemoteSwiftPackageReference "sentry-cocoa" */;
+			productName = "Sentry-Dynamic";
 		};
 		FB0000000000000000000002 /* Feedback */ = {
 			isa = XCSwiftPackageProductDependency;

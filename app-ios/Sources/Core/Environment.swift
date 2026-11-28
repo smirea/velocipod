@@ -23,6 +23,11 @@ enum AppEnvironment {
         return value.isEmpty ? nil : value
     }
 
+    static var sentryDSN: String? {
+        let value = setting("SENTRY_DSN_IOS")
+        return value.isEmpty ? nil : value
+    }
+
     static func mediaURL(forKey key: String) -> URL {
         var url = apiURL.appending(path: "api/media")
         for component in key.split(separator: "/") {

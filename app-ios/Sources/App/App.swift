@@ -24,7 +24,9 @@ struct VelocipodApp: App {
     @State private var playerSession: PlayerSession
 
     init() {
+        Telemetry.start()
         let store = LocalStore()
+        Telemetry.watch(store.client)
         let downloadCenter = DownloadCenter(store: store)
         let audioEngine = VelocipodAudioEngine()
         let playerSession = PlayerSession(store: store, engine: audioEngine, downloads: downloadCenter)

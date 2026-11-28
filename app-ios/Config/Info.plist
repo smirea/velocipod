@@ -8,6 +8,8 @@
 	<string>$(OWNER_TOKEN)</string>
 	<key>PROCRASTIMATE_PROJECT_ID</key>
 	<string>$(PROCRASTIMATE_PROJECT_ID)</string>
+	<key>SENTRY_DSN_IOS</key>
+	<string>$(SENTRY_DSN_IOS)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSAppTransportSecurity</key>

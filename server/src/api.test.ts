@@ -8,6 +8,8 @@ import { localBucket } from "./local-bucket";
 import { mediaRoute } from "./media";
 import { createSpaceApi } from "./space-api";
 
+const noopReport = { captureMessage: () => {}, captureException: () => {} };
+
 function makeHarness() {
   const driver = bunSqlite(":memory:");
   const space = createSpace(driver, schema);
@@ -18,6 +20,7 @@ function makeHarness() {
   const send = (path: string, init: RequestInit = {}) =>
     handle(new Request(`http://localhost${path}`, init), {
       config,
+      report: noopReport,
       media: (req) => mediaRoute(req, bucket),
       spaceApi,
       engine: (req) => handleSync(space, req),

@@ -10,8 +10,10 @@ OWNER_TOKEN = insecure-local-dev-owner-token
 // production. Simulator Debug builds keep the local server.
 API_URL[sdk=iphoneos*] = $(PRODUCTION_API_URL)
 OWNER_TOKEN[sdk=iphoneos*] = $(PRODUCTION_OWNER_TOKEN)
+SENTRY_DSN_IOS[sdk=iphoneos*] = $(PRODUCTION_SENTRY_DSN_IOS)
 API_URL[config=Release] = $(PRODUCTION_API_URL)
 OWNER_TOKEN[config=Release] = $(PRODUCTION_OWNER_TOKEN)
+SENTRY_DSN_IOS[config=Release] = $(PRODUCTION_SENTRY_DSN_IOS)
 
 // Raise MARKETING_VERSION only for a new version; app-ios/scripts/archive sets the build number.
 MARKETING_VERSION = 1.0

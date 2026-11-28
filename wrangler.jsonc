@@ -3,7 +3,8 @@
   "name": "velocipod",
   "main": "server/src/worker.ts",
   "compatibility_date": "2026-11-01",
-  "compatibility_flags": ["nodejs_compat"],
+  // `nodejs_als` gives `@sentry/cloudflare` per-request scope isolation via AsyncLocalStorage.
+  "compatibility_flags": ["nodejs_compat", "nodejs_als"],
   "routes": [{ "pattern": "velocipod.stf.lol", "custom_domain": true }],
   "workers_dev": false,
   "preview_urls": false,

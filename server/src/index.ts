@@ -1,3 +1,4 @@
+import * as Sentry from "@sentry/bun";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { bunSqlite } from "sync-engine/bun-sqlite";
@@ -11,9 +12,13 @@ import { errorResponse } from "./http";
 import { localBucket } from "./local-bucket";
 import { mediaRoute } from "./media";
 import { handlePodcasts } from "./podcasts/service";
+import { SENTRY_DEFAULTS, withoutDedupe } from "./sentry";
 import { createSpaceApi } from "./space-api";
 
 const config = parseConfig(env);
+if (config.sentry) {
+  Sentry.init({ ...config.sentry, ...SENTRY_DEFAULTS, integrations: withoutDedupe });
+}
 
 mkdirSync(dirname(DATA_FILE), { recursive: true });
 const driver = bunSqlite(DATA_FILE);
@@ -31,6 +36,7 @@ const server = Bun.serve({
   fetch: (request, srv) =>
     handle<undefined>(request, {
       config,
+      report: Sentry,
       media: (req) => mediaRoute(req, mediaBucket),
       spaceApi,
       async engine(req) {
@@ -63,4 +69,6 @@ const server = Bun.serve({
   },
 });
 
-console.log(`Velocipod server running at ${server.url.href} over ${DATA_FILE}`);
+console.log(
+  `Velocipod server running at ${server.url.href} over ${DATA_FILE} (Sentry: ${config.sentry ? config.sentry.environment : "off"})`,
+);
