@@ -251,7 +251,11 @@ describe("podcast ingestion", () => {
   test("a feed without show artwork takes the Apple artwork it was subscribed with, else its newest episode's", async () => {
     const { feeds, call, db } = harness();
     const APPLE = "https://is1-ssl.mzstatic.com/show.jpg";
-    const withArt = (n: number) => episodes(n).map((e) => ({ ...e, art: `https://cdn.example.com/${e.guid}.jpg` }));
+    const trailer = { guid: "trailer", title: "Trailer", day: 0, art: "https://cdn.example.com/trailer.jpg" };
+    const withArt = (n: number) => [
+      trailer,
+      ...episodes(n).map((e) => ({ ...e, art: `https://cdn.example.com/${e.guid}.jpg` })),
+    ];
     feeds.set(FEED, { xml: rss(withArt(2), { showArt: false }) });
 
     const plain = await call("POST", "/api/podcasts", { feedUrl: FEED });

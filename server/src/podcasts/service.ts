@@ -191,13 +191,17 @@ function describe(error: unknown): string {
   return String(error);
 }
 
-/** Newest episode artwork, looked up only for a show that has none from its channel or from Apple. */
+/**
+ * Newest dated episode artwork across the fetched feed and stored episodes (feeds may pin an old trailer
+ * first), looked up only for a show that has none from its channel or from Apple.
+ */
 function newestArtwork(db: Db, podcast: PodcastRow, feed: ParsedFeed): string | null {
   if (podcast.artworkUrl || feed.channel.artworkUrl) return null;
-  const fromFeed = feed.items.find((item) => item.artworkUrl)?.artworkUrl;
-  if (fromFeed) return fromFeed;
-  const stored = db.all("episodes", "podcast_id = ? AND artwork_url IS NOT NULL", [podcast.id]);
-  return stored.toSorted((a, b) => (a.publishedAt < b.publishedAt ? 1 : -1))[0]?.artworkUrl ?? null;
+  const candidates = [
+    ...feed.items.map((item) => ({ publishedAt: item.publishedAt ?? "", artworkUrl: item.artworkUrl })),
+    ...db.all("episodes", "podcast_id = ? AND artwork_url IS NOT NULL", [podcast.id]),
+  ].filter((episode) => episode.artworkUrl);
+  return candidates.toSorted((a, b) => (a.publishedAt < b.publishedAt ? 1 : -1))[0]?.artworkUrl ?? null;
 }
 
 export function createPodcastHandler(deps: PodcastDeps = {}) {
