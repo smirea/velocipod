@@ -7,16 +7,19 @@ struct EpisodeEntry: Identifiable, Hashable, Sendable {
     var podcast: Podcast?
     var state: MediaState?
     var local: LocalMedia?
-    var localPositionSeconds: Double?
+    var localPosition: LocalPlaybackPosition?
 
     var id: String { episode.id }
     var isFinished: Bool { state?.isFinished ?? false }
     var isDownloaded: Bool { local?.state == .downloaded }
 
-    /// The player's high-frequency local cursor runs ahead of the synced position between flushes.
+    /// Whichever cursor was written last wins, as in `PlayerSession.loadAndStart`, so a rewind or a lower
+    /// position synced from another device isn't hidden by an older, higher one.
     var positionSeconds: Double {
         guard !isFinished else { return 0 }
-        return max(state?.positionSeconds ?? 0, localPositionSeconds ?? 0)
+        guard let localPosition else { return state?.positionSeconds ?? 0 }
+        guard let state else { return localPosition.positionSeconds }
+        return localPosition.updatedAt >= state.updatedAt ? localPosition.positionSeconds : state.positionSeconds
     }
 
     var isInProgress: Bool { !isFinished && positionSeconds > 5 }
@@ -33,7 +36,7 @@ struct EpisodeEntry: Identifiable, Hashable, Sendable {
                 podcast: try Podcast.fetchOne(db, key: episode.podcastId),
                 state: try MediaState.fetchOne(db, key: id),
                 local: try LocalMedia.fetchOne(db, key: id),
-                localPositionSeconds: try LocalPlaybackPosition.fetchOne(db, key: id)?.positionSeconds
+                localPosition: try LocalPlaybackPosition.fetchOne(db, key: id)
             )
         }
     }
