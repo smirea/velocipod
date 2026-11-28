@@ -62,7 +62,6 @@ final class PlayerSession {
         self.engine = engine
         self.downloads = downloads
 
-        configureAudioSession()
         configureRemoteCommands()
         wireCallbacks()
     }
@@ -160,7 +159,6 @@ final class PlayerSession {
             engine.seek(to: rewound, bypassSkipAtStart: false)
         }
         pausedAt = nil
-        try? AVAudioSession.sharedInstance().setActive(true)
         engine.play()
         updateNowPlayingInfo()
     }
@@ -378,32 +376,24 @@ final class PlayerSession {
         let resolvedLufs = item.integratedLufs ?? localMedia?.measuredLufs
         let resolvedDuration = localMedia?.trueDurationSeconds ?? item.durationSeconds
         let resolvedChapters = item.chapters.isEmpty ? (localMedia?.localChapters ?? []) : item.chapters
-        let effectiveSkipSegments = SkipSegmentResolver.effectiveSegments(
-            explicit: item.skipSegments,
-            introSkipSeconds: item.effectiveConfig.introSkipSeconds,
-            outroSkipSeconds: item.effectiveConfig.outroSkipSeconds,
-            durationSeconds: resolvedDuration
-        )
-
         let hydrated = PlayableItem(
             id: item.id, mediaKind: item.mediaKind, title: item.title, subtitle: item.subtitle,
             author: item.author, podcastId: item.podcastId, durationSeconds: resolvedDuration,
             sampleRateHz: item.sampleRateHz, integratedLufs: resolvedLufs, chapters: resolvedChapters,
-            skipSegments: effectiveSkipSegments, mediaKey: item.mediaKey, remoteAudioURL: item.remoteAudioURL,
+            skipSegments: item.skipSegments, mediaKey: item.mediaKey, remoteAudioURL: item.remoteAudioURL,
             coverKey: item.coverKey, artworkURL: item.artworkURL, pdfKey: item.pdfKey,
             summary: item.summary, audioSizeBytes: item.audioSizeBytes, initialPositionSeconds: startPosition,
             effectiveConfig: item.effectiveConfig, allowsCellular: item.allowsCellular
         )
 
         do {
-            try AVAudioSession.sharedInstance().setActive(true)
             try await engine.load(
                 fileURL: fileURL,
                 startSeconds: startPosition,
                 durationSeconds: resolvedDuration,
                 integratedLufs: resolvedLufs,
                 config: hydrated.effectiveConfig,
-                skipSegments: effectiveSkipSegments
+                skipSegments: item.skipSegments
             )
             currentItem = hydrated
             lastChapterIndexForSleep = activeChapterIndex
@@ -593,11 +583,6 @@ final class PlayerSession {
         undoClearTask = nil
         undoSeekTargetSeconds = nil
         undoSeekLabel = nil
-    }
-
-    private func configureAudioSession() {
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .spokenAudio, options: [.allowAirPlay, .allowBluetoothA2DP])
     }
 
     private func configureRemoteCommands() {
