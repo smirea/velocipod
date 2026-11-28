@@ -17,6 +17,9 @@
 
 - Follow **Overcast's high-level design**: fast, focused, low-chrome, color-coded playlist pills & library-first home screen, persistent floating mini-player, slide-up Now Playing sheet with swipeable panes (Player, Chapters & Bookmarks, Show Notes & PDF, Audio Effects), swipe gestures on rows, Smart Resume, and Undo Large Seek.
 - Build natively with **Liquid Glass** (iOS 27): `.tabViewBottomAccessory`, `.tabBarMinimizeBehavior(.onScrollDown)`, `.glassEffect`, `GlassEffectContainer`, and `DesignSystem/` helpers (`Buttons.swift`, `Theme.swift`, `RowSwipe.swift`).
+- **Rows open details, artwork plays**: tapping an episode or book row anywhere (Listen, show pages, playlists) pushes its details screen (`EpisodeDetailView` or `AudiobookDetailView`) through `MediaRoute` and the `openMedia` environment action. The row's artwork, marked with a small play badge, is the one-tap play control; Continue Listening cards keep their round play button.
+- **Download state in lists**: rows show only in-flight and failed downloads. "Downloaded" is implied and gets no badge.
+- **Offline**: offline means no usable network path (`DownloadCenter.isOnline`). Then media that isn't downloaded is grayed out (`.unavailable`) and can't start, though its details still open. Cellular with downloads off is not offline: play keeps the cellular prompt. Debug builds launched with `-forceOffline` simulate it.
 
 # Monorepo Layout & Stack
 

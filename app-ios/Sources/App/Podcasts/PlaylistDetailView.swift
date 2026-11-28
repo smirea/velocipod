@@ -4,6 +4,7 @@ import SwiftUI
 /// A resolved playlist: Play All, swipeable rows, and drag-to-reorder for the Queue.
 struct PlaylistDetailView: View {
     @Environment(LocalStore.self) private var store
+    @Environment(DownloadCenter.self) private var downloadCenter
 
     let playlistId: String
     let actions: PodcastPlaybackActions
@@ -39,7 +40,7 @@ struct PlaylistDetailView: View {
 
         List {
             if let playlist {
-                header(playlist, items: items)
+                header(playlist, items: items, playable: items.filter { downloadCenter.canPlay(localById[$0.id]) })
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
             }
@@ -88,7 +89,8 @@ struct PlaylistDetailView: View {
         .feedback(self)
     }
 
-    private func header(_ playlist: Playlist, items: [PlayableItem]) -> some View {
+    /// Offline, Play All starts with what's downloaded and queues only that, skipping what can't play.
+    private func header(_ playlist: Playlist, items: [PlayableItem], playable: [PlayableItem]) -> some View {
         let color = Theme.playlistColor(playlist.color)
         let remaining = items.reduce(0.0) { total, item in
             let position = states.first { $0.id == item.id }?.positionSeconds ?? 0
@@ -115,8 +117,9 @@ struct PlaylistDetailView: View {
                 .accessibilityElement(children: .combine)
             }
             if !items.isEmpty {
-                Button("Play All", systemImage: "play.fill") { playAll(items, from: playlist) }
+                Button("Play All", systemImage: "play.fill") { playAll(playable, from: playlist) }
                     .primaryPill(tint: color)
+                    .disabled(playable.isEmpty)
             }
         }
         .padding(.horizontal, Theme.margin)

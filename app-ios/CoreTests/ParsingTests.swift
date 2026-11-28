@@ -35,6 +35,39 @@ struct ParsingTests {
         #expect(result.podcasts[0].episodes[1].played == true)
     }
 
+    @Test("Podcasting 2.0 chapters JSON lists table-of-contents entries in time order, each ending where the next starts")
+    func podcastChaptersJSON() {
+        let json = """
+        {"version":"1.2.0","chapters":[
+          {"startTime":300.5,"title":"Interview"},
+          {"startTime":0,"title":"Intro"},
+          {"startTime":120,"title":"Sponsor art","toc":false},
+          {"startTime":1800,"title":"  "}
+        ]}
+        """
+        let chapters = ChapterParser.parsePodcastChaptersJSON(Data(json.utf8), totalDurationSeconds: 3600)
+        #expect(chapters.map(\.title) == ["Intro", "Interview", "Chapter 3"])
+        #expect(chapters.map(\.startSeconds) == [0, 300.5, 1800])
+        #expect(chapters.map(\.endSeconds) == [300.5, 1800, 3600])
+    }
+
+    @Test("Show notes with one timestamp per line become chapters; a lone time in prose does not")
+    func showNotesTimestamps() {
+        let notes = """
+        I responded to the strongest objections, which took 1:30 to explain.
+
+        Timestamps
+        (00:00:00) – Do you have a real job?
+        (00:12:05) – Compute bottlenecks
+        1:02:10 - Predictions for 2027
+        """
+        let chapters = ChapterParser.parseShowNotesTimestamps(notes, totalDurationSeconds: 4000)
+        #expect(chapters.map(\.title) == ["Do you have a real job?", "Compute bottlenecks", "Predictions for 2027"])
+        #expect(chapters.map(\.startSeconds) == [0, 725, 3730])
+        #expect(chapters.last?.endSeconds == 4000)
+        #expect(ChapterParser.parseShowNotesTimestamps("We talked for 1:30:00 about it.", totalDurationSeconds: 4000).isEmpty)
+    }
+
     @Test("SkipSegmentResolver skips intro, ad, and outro without re-triggering bypassed segments")
     func skipSegmentsBypass() {
         let ad = SkipSegment(startSeconds: 120, endSeconds: 180, kind: .ad)

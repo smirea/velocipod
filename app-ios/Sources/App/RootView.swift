@@ -10,7 +10,32 @@ enum AppTab: String, Hashable {
 
 enum ListenRoute: Hashable {
     case playlist(String)
+}
+
+/// Details for one episode or book. Every tab's stack can push it, so a tap on a row behaves the same
+/// wherever the row is.
+enum MediaRoute: Hashable {
+    case episode(String)
     case audiobook(String)
+
+    init(_ item: PlayableItem) {
+        self = item.mediaKind == .audiobook ? .audiobook(item.id) : .episode(item.id)
+    }
+}
+
+/// Pushes `MediaRoute` onto the enclosing tab's stack; `RootView` provides one per tab. Equal per tab, so a
+/// fresh closure on every `RootView` update doesn't invalidate each row that reads it.
+struct OpenMediaAction: Equatable {
+    let tab: AppTab?
+    let handler: (PlayableItem) -> Void
+
+    func callAsFunction(_ item: PlayableItem) { handler(item) }
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.tab == rhs.tab }
+}
+
+extension EnvironmentValues {
+    @Entry var openMedia = OpenMediaAction(tab: nil) { _ in assertionFailure("openMedia is not provided here") }
 }
 
 private struct PresentedPDF: Identifiable {
@@ -26,6 +51,7 @@ struct RootView: View {
 
     @State private var selectedTab: AppTab = .listen
     @State private var listenPath = NavigationPath()
+    @State private var podcastsPath = NavigationPath()
     @State private var showingNewPlaylist = false
     @State private var presentedPDF: PresentedPDF?
     @State private var pdfError: String?
@@ -53,7 +79,6 @@ struct RootView: View {
                         downloadCenter: downloadCenter,
                         onOpenPlaylist: { playlist in listenPath.append(ListenRoute.playlist(playlist.id)) },
                         onCreatePlaylist: { showingNewPlaylist = true },
-                        onOpenAudiobook: { book in listenPath.append(ListenRoute.audiobook(book.id)) },
                         onJumpToTab: { tab in selectedTab = tab }
                     ) { item, size in
                         CoverArtworkView(
@@ -69,23 +94,15 @@ struct RootView: View {
                         switch route {
                         case .playlist(let playlistId):
                             PlaylistDetailView(playlistId: playlistId, actions: podcastActions)
-                        case .audiobook(let bookId):
-                            AudiobookDetailView(
-                                bookId: bookId,
-                                downloadCenter: downloadCenter,
-                                activeMediaId: session.activeMediaId,
-                                isPlaying: session.isPlaying,
-                                onPlay: { session.play(item: $0) },
-                                onQueueNext: { session.addToQueue($0, playNext: true) },
-                                onPlayFrom: { session.play(item: $0, startAt: $1) }
-                            )
                         }
                     }
+                    .navigationDestination(for: MediaRoute.self, destination: mediaDetail)
                 }
+                .environment(\.openMedia, OpenMediaAction(tab: .listen) { listenPath.append(MediaRoute($0)) })
             }
 
             Tab("Podcasts", systemImage: "dot.radiowaves.left.and.right", value: .podcasts) {
-                NavigationStack {
+                NavigationStack(path: $podcastsPath) {
                     PodcastsTabView(
                         downloadCenter: downloadCenter,
                         onPlay: { item in session.play(item: item) },
@@ -95,7 +112,9 @@ struct RootView: View {
                         activeMediaId: session.activeMediaId,
                         isPlaying: session.isPlaying
                     )
+                    .navigationDestination(for: MediaRoute.self, destination: mediaDetail)
                 }
+                .environment(\.openMedia, OpenMediaAction(tab: .podcasts) { podcastsPath.append(MediaRoute($0)) })
             }
 
             Tab("Audiobooks", systemImage: "book.closed", value: .audiobooks) {
@@ -176,6 +195,24 @@ struct RootView: View {
             Text(pdfError ?? "")
         }
         .feedback(self)
+    }
+
+    @ViewBuilder
+    private func mediaDetail(_ route: MediaRoute) -> some View {
+        switch route {
+        case .episode(let episodeId):
+            EpisodeDetailView(episodeId: episodeId, session: session)
+        case .audiobook(let bookId):
+            AudiobookDetailView(
+                bookId: bookId,
+                downloadCenter: downloadCenter,
+                activeMediaId: session.activeMediaId,
+                isPlaying: session.isPlaying,
+                onPlay: { session.play(item: $0) },
+                onQueueNext: { session.addToQueue($0, playNext: true) },
+                onPlayFrom: { session.play(item: $0, startAt: $1) }
+            )
+        }
     }
 
     private func openCompanionPDF(bookId: String, pdfKey: String, title: String) {
