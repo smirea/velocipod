@@ -254,15 +254,20 @@ export function pruneEpisodes(db: Db, rows: EpisodeRow[], keep: Iterable<string>
     .map((row) => db.delete("episodes", row.id));
 }
 
-/** Channel metadata to patch onto a podcast row, or `null` when nothing visible changed. */
+/**
+ * Channel metadata to patch onto a podcast row, or `null` when nothing visible changed. Some feeds (Substack's,
+ * for one) carry artwork only per item, so a show with no artwork at all takes `fallbackArtworkUrl` instead.
+ */
 export function podcastMetadataPatch(
   podcast: PodcastRow,
   channel: { title: string; author: string; description: string; artworkUrl: string | null },
+  fallbackArtworkUrl: string | null = null,
 ): Partial<PodcastRow> | null {
   const patch: Partial<PodcastRow> = {};
   if (channel.title && channel.title !== podcast.title) patch.title = channel.title;
   if (channel.author && channel.author !== podcast.author) patch.author = channel.author;
   if (channel.description && channel.description !== podcast.description) patch.description = channel.description;
-  if (channel.artworkUrl && channel.artworkUrl !== podcast.artworkUrl) patch.artworkUrl = channel.artworkUrl;
+  const artworkUrl = channel.artworkUrl || (podcast.artworkUrl ? null : fallbackArtworkUrl);
+  if (artworkUrl && artworkUrl !== podcast.artworkUrl) patch.artworkUrl = artworkUrl;
   return Object.keys(patch).length ? patch : null;
 }

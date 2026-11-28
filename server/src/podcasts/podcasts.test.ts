@@ -7,11 +7,11 @@ import { createSpaceApi } from "../space-api";
 import { readFeed, SUMMARY_LIMIT_BYTES } from "./rss";
 import { createPodcastHandler, getPoll } from "./service";
 
-type FakeItem = { guid: string; title: string; day: number; audio?: string; notes?: string };
+type FakeItem = { guid: string; title: string; day: number; audio?: string; notes?: string; art?: string };
 
 const dayIso = (day: number) => new Date(Date.UTC(2026, 0, 1) + day * 86_400_000).toUTCString();
 
-function rss(items: FakeItem[], { title = "Show", movedTo = "" } = {}) {
+function rss(items: FakeItem[], { title = "Show", movedTo = "", showArt = true } = {}) {
   const body = items
     .map(
       (item) => `
@@ -22,13 +22,14 @@ function rss(items: FakeItem[], { title = "Show", movedTo = "" } = {}) {
       <itunes:duration>01:02:03</itunes:duration>
       <enclosure url="${item.audio ?? `https://cdn.example.com/${item.guid}.mp3`}" length="1234" type="audio/mpeg"/>
       <description>${item.notes ?? "Notes &amp; more"}</description>
+      ${item.art ? `<itunes:image href="${item.art}"/>` : ""}
     </item>`,
     )
     .join("");
   return `<?xml version="1.0"?><rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
     <title>${title}</title><itunes:author>Host</itunes:author>
     ${movedTo ? `<itunes:new-feed-url>${movedTo}</itunes:new-feed-url>` : ""}
-    <itunes:image href="https://cdn.example.com/art.jpg"/>${body}
+    ${showArt ? `<itunes:image href="https://cdn.example.com/art.jpg"/>` : ""}${body}
   </channel></rss>`;
 }
 
@@ -245,6 +246,37 @@ describe("podcast ingestion", () => {
     const again = await call("POST", "/api/podcasts", { feedUrl: FEED });
     expect(again.body.podcast.id).toBe(first.body.podcast.id);
     expect(db.count("podcasts")).toBe(1);
+  });
+
+  test("a feed without show artwork takes the Apple artwork it was subscribed with, else its newest episode's", async () => {
+    const { feeds, call, db } = harness();
+    const APPLE = "https://is1-ssl.mzstatic.com/show.jpg";
+    const trailer = { guid: "trailer", title: "Trailer", day: 0, art: "https://cdn.example.com/trailer.jpg" };
+    const withArt = (n: number) => [
+      trailer,
+      ...episodes(n).map((e) => ({ ...e, art: `https://cdn.example.com/${e.guid}.jpg` })),
+    ];
+    feeds.set(FEED, { xml: rss(withArt(2), { showArt: false }) });
+
+    const plain = await call("POST", "/api/podcasts", { feedUrl: FEED });
+    expect(db.get("podcasts", plain.body.podcast.id)?.artworkUrl).toBe("https://cdn.example.com/ep-2.jpg");
+
+    feeds.set(FEED, { xml: rss(withArt(3), { showArt: false }) });
+    await call("POST", "/api/podcasts/refresh", { podcastId: plain.body.podcast.id });
+    expect(db.get("podcasts", plain.body.podcast.id)?.artworkUrl).toBe("https://cdn.example.com/ep-2.jpg");
+
+    await call("POST", "/api/podcasts", { feedUrl: FEED, artworkUrl: APPLE });
+    expect(db.get("podcasts", plain.body.podcast.id)?.artworkUrl).toBe(APPLE);
+  });
+
+  test("a show stored without artwork gets its newest stored episode's artwork on the next poll", async () => {
+    const { feeds, call, db } = harness();
+    feeds.set(FEED, { xml: rss([{ guid: "ep-1", title: "One", day: 1, art: "https://cdn.example.com/1.jpg" }], { showArt: false }) });
+    const { body } = await call("POST", "/api/podcasts", { feedUrl: FEED });
+    db.commit(db.patch("podcasts", body.podcast.id, { artworkUrl: null }));
+
+    await call("POST", "/api/podcasts/refresh", { podcastId: body.podcast.id });
+    expect(db.get("podcasts", body.podcast.id)?.artworkUrl).toBe("https://cdn.example.com/1.jpg");
   });
 
   test("polls send conditional GET headers from _podcast_polls and a 304 writes nothing synced", async () => {

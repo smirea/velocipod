@@ -124,8 +124,10 @@ struct AddPodcastSheet: View {
                     state: subscribedFeeds.contains(result.feedUrl) || added.contains(result.feedUrl)
                         ? .subscribed
                         : adding.contains(result.feedUrl) ? .adding : .available,
-                    onSubscribe: { Task { await subscribe(result.feedUrl) } }
+                    onSubscribe: { Task { await subscribe(result.feedUrl, artworkUrl: result.artworkUrl) } }
                 )
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
             }
         }
     }
@@ -149,13 +151,13 @@ struct AddPodcastSheet: View {
         }
     }
 
-    private func subscribe(_ raw: String) async {
+    private func subscribe(_ raw: String, artworkUrl: String? = nil) async {
         let url = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !url.isEmpty, !adding.contains(url) else { return }
         adding.insert(url)
         defer { adding.remove(url) }
         do {
-            try await service.subscribe(feedUrl: url)
+            try await service.subscribe(feedUrl: url, artworkUrl: artworkUrl)
             added.insert(url)
             if url == feedUrl { feedUrl = "" }
         } catch {
@@ -216,19 +218,28 @@ struct SearchResultRow: View {
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
-            switch state {
-            case .available:
-                Button("Subscribe", systemImage: "plus", action: onSubscribe)
-                    .labelStyle(.iconOnly)
-                    .chipButton()
+            Group {
+                switch state {
+                case .available:
+                    Button(action: onSubscribe) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(Theme.podcastAccent)
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
                     .accessibilityLabel("Subscribe to \(result.title)")
-            case .adding:
-                ProgressView()
-            case .subscribed:
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(Theme.success)
-                    .accessibilityLabel("Subscribed")
+                case .adding:
+                    ProgressView()
+                case .subscribed:
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 34))
+                        .foregroundStyle(Theme.success)
+                        .accessibilityLabel("Subscribed")
+                }
             }
+            .frame(width: 52, height: 52)
         }
         .feedback(self)
     }

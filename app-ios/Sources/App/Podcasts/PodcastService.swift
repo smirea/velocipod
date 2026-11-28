@@ -87,9 +87,12 @@ struct PodcastService: Sendable {
     private struct ErrorBody: Decodable { let error: String? }
     private struct Empty: Decodable {}
 
+    /// `artworkUrl` is the Apple Podcasts artwork, which the server keeps when the feed has no show artwork.
     @discardableResult
-    func subscribe(feedUrl: String) async throws -> Int {
-        try await send("POST", "api/podcasts", body: ["feedUrl": feedUrl], as: Subscribed.self).addedEpisodes
+    func subscribe(feedUrl: String, artworkUrl: String? = nil) async throws -> Int {
+        var body = ["feedUrl": feedUrl]
+        body["artworkUrl"] = artworkUrl
+        return try await send("POST", "api/podcasts", body: body, as: Subscribed.self).addedEpisodes
     }
 
     func unsubscribe(podcastId: String, purge: Bool = false) async throws {

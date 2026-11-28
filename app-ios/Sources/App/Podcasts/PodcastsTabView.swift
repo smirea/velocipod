@@ -68,7 +68,10 @@ struct PodcastsTabView: View {
 
     @State private var showingAdd = false
     @State private var editor: PlaylistEditorTarget?
-    @State private var refreshError: String?
+    @State private var unsubscribing: Podcast?
+    @State private var error: String?
+
+    private static let artworkSize: CGFloat = 56
 
     private var actions: PodcastPlaybackActions {
         PodcastPlaybackActions(
@@ -86,37 +89,43 @@ struct PodcastsTabView: View {
         let finished = Set(states.filter { $0.isFinished || $0.isArchived }.map(\.id))
         let byPodcast = Dictionary(grouping: episodes.filter { !finished.contains($0.id) }, by: \.podcastId)
 
-        List {
-            Section {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                sectionHeader("Playlists")
                 ForEach(playlists) { playlist in
                     NavigationLink(value: PodcastRoute.playlist(playlist.id)) {
                         PlaylistListRow(playlist: playlist)
                     }
+                    .buttonStyle(.plain)
                 }
                 Button {
                     editor = PlaylistEditorTarget(playlist: nil)
                 } label: {
-                    Label("New Smart Playlist", systemImage: "plus.circle")
-                        .font(AppFont.rowTitle)
+                    Label {
+                        Text("New Smart Playlist").font(AppFont.listTitle)
+                    } icon: {
+                        Image(systemName: "plus.circle")
+                            .font(.system(size: 20, weight: .medium))
+                            .frame(width: PlaylistListRow.iconSize)
+                    }
+                    .labelStyle(PlaylistRowLabelStyle())
                 }
-            } header: {
-                Text("Playlists").font(AppFont.sectionTitle).foregroundStyle(Theme.textPrimary).textCase(nil)
-            }
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.accent)
 
-            Section {
-                ForEach(podcasts) { podcast in
-                    let unplayed = byPodcast[podcast.id] ?? []
-                    NavigationLink(value: PodcastRoute.podcast(podcast.id)) {
-                        PodcastListRow(podcast: podcast, unplayedCount: unplayed.count, latest: unplayed.map(\.publishedAt).max())
+                if !podcasts.isEmpty {
+                    sectionHeader("Podcasts").padding(.top, 20)
+                    ForEach(podcasts) { podcast in
+                        let unplayed = byPodcast[podcast.id] ?? []
+                        podcastRow(podcast, unplayed: unplayed)
+                        if podcast.id != podcasts.last?.id {
+                            Divider().padding(.leading, Theme.margin + Self.artworkSize + 12)
+                        }
                     }
                 }
-            } header: {
-                if !podcasts.isEmpty {
-                    Text("Podcasts").font(AppFont.sectionTitle).foregroundStyle(Theme.textPrimary).textCase(nil)
-                }
             }
+            .animation(.snappy, value: podcasts.map(\.id))
         }
-        .listStyle(.plain)
         .overlay {
             if podcasts.isEmpty {
                 ContentUnavailableView {
@@ -133,7 +142,7 @@ struct PodcastsTabView: View {
             do {
                 try await PodcastService().refreshAll(subscribedCount: podcasts.count)
             } catch {
-                refreshError = error.localizedDescription
+                self.error = error.localizedDescription
             }
         }
         .screenTitle("Podcasts")
@@ -154,12 +163,62 @@ struct PodcastsTabView: View {
         .sheet(item: $editor) { target in
             SmartPlaylistEditorSheet(playlist: target.playlist)
         }
-        .alert("Refresh Failed", isPresented: Binding(get: { refreshError != nil }, set: { if !$0 { refreshError = nil } })) {
+        .alert(
+            "Unsubscribe from \(unsubscribing?.title ?? "")?",
+            isPresented: Binding(get: { unsubscribing != nil }, set: { if !$0 { unsubscribing = nil } }),
+            presenting: unsubscribing
+        ) { podcast in
+            Button("Unsubscribe", role: .destructive) { Task { await unsubscribe(podcast) } }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Something Went Wrong", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(refreshError ?? "")
+            Text(error ?? "")
         }
         .feedback(self)
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(AppFont.sectionTitle)
+            .foregroundStyle(Theme.textPrimary)
+            .accessibilityAddTraits(.isHeader)
+            .padding(.horizontal, Theme.margin)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+    }
+
+    private func podcastRow(_ podcast: Podcast, unplayed: [Episode]) -> some View {
+        NavigationLink(value: PodcastRoute.podcast(podcast.id)) {
+            PodcastListRow(
+                podcast: podcast,
+                artworkSize: Self.artworkSize,
+                unplayedCount: unplayed.count,
+                latest: unplayed.map(\.publishedAt).max()
+            )
+        }
+        .buttonStyle(.plain)
+        .background(Theme.background)
+        .rowSwipeActions(
+            leading: [SwipeAction(
+                title: podcast.isPinned ? "Unpin" : "Pin",
+                systemImage: podcast.isPinned ? "pin.slash.fill" : "pin.fill",
+                tint: Theme.accent
+            ) {
+                store.edit(Podcast.self, id: podcast.id) { $0.isPinned.toggle() }
+            }],
+            trailing: [SwipeAction.destructive("Unsubscribe") { unsubscribing = podcast }],
+            fullSwipe: true
+        )
+    }
+
+    private func unsubscribe(_ podcast: Podcast) async {
+        do {
+            try await PodcastService().unsubscribe(podcastId: podcast.id)
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 }
 
@@ -168,23 +227,39 @@ struct PlaylistEditorTarget: Identifiable {
     var id: String { playlist?.id ?? "new" }
 }
 
+/// Icon column, then title, with the row's margins: shared by playlist rows and "New Smart Playlist".
+private struct PlaylistRowLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 12) {
+            configuration.icon
+            configuration.title
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Theme.margin)
+        .padding(.vertical, 6)
+        .contentShape(.rect)
+    }
+}
+
 struct PlaylistListRow: View {
+    static let iconSize: CGFloat = 32
+
     let playlist: Playlist
 
     var body: some View {
-        let color = Theme.playlistColor(playlist.color)
-        HStack(spacing: 12) {
-            Image(systemName: playlist.icon)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Theme.onAccent)
-                .frame(width: 32, height: 32)
-                .background(color, in: .rect(cornerRadius: Theme.tinyCornerRadius))
-                .accessibilityHidden(true)
+        Label {
             Text(playlist.name)
                 .font(AppFont.listTitle)
                 .foregroundStyle(Theme.textPrimary)
+        } icon: {
+            Image(systemName: playlist.icon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Theme.onAccent)
+                .frame(width: Self.iconSize, height: Self.iconSize)
+                .background(Theme.playlistColor(playlist.color), in: .rect(cornerRadius: Theme.tinyCornerRadius))
+                .accessibilityHidden(true)
         }
-        .padding(.vertical, 2)
+        .labelStyle(PlaylistRowLabelStyle())
         .accessibilityElement(children: .combine)
         .feedback(self)
     }
@@ -192,27 +267,33 @@ struct PlaylistListRow: View {
 
 struct PodcastListRow: View {
     let podcast: Podcast
+    let artworkSize: CGFloat
     let unplayedCount: Int
     let latest: Date?
 
     var body: some View {
         HStack(spacing: 12) {
-            PodcastArtwork(url: podcast.artworkUrl.flatMap(URL.init(string:)), size: 56)
+            PodcastArtwork(url: podcast.artworkUrl.flatMap(URL.init(string:)), size: artworkSize)
             VStack(alignment: .leading, spacing: 3) {
                 Text(podcast.title)
                     .font(AppFont.listTitle)
                     .foregroundStyle(Theme.textPrimary)
                     .lineLimit(2)
-                if let latest {
-                    Text(latest.formatted(.relative(presentation: .named)))
-                        .font(AppFont.rowDetail)
-                        .foregroundStyle(Theme.textSecondary)
-                } else if !podcast.author.isEmpty {
-                    Text(podcast.author)
-                        .font(AppFont.rowDetail)
-                        .foregroundStyle(Theme.textSecondary)
-                        .lineLimit(1)
+                HStack(spacing: 4) {
+                    if podcast.isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(AppFont.badge)
+                            .foregroundStyle(Theme.podcastAccent)
+                            .accessibilityLabel("Pinned")
+                    }
+                    if let latest {
+                        Text(latest.formatted(.relative(presentation: .named)))
+                    } else if !podcast.author.isEmpty {
+                        Text(podcast.author).lineLimit(1)
+                    }
                 }
+                .font(AppFont.rowDetail)
+                .foregroundStyle(Theme.textSecondary)
             }
             Spacer(minLength: 8)
             if unplayedCount > 0 {
@@ -224,7 +305,9 @@ struct PodcastListRow: View {
                     .background(Theme.podcastAccent.opacity(0.15), in: .capsule)
             }
         }
-        .padding(.vertical, 2)
+        .padding(.horizontal, Theme.margin)
+        .padding(.vertical, 8)
+        .contentShape(.rect)
         .accessibilityElement(children: .combine)
         .accessibilityValue(unplayedCount > 0 ? "\(unplayedCount) unplayed" : "No unplayed episodes")
         .feedback(self)
