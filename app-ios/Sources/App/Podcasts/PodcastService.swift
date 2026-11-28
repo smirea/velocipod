@@ -1,0 +1,156 @@
+import Foundation
+
+struct PodcastSearchResult: Codable, Hashable, Identifiable, Sendable {
+    let title: String
+    let author: String
+    let feedUrl: String
+    let artworkUrl: String?
+    let genres: [String]
+
+    var id: String { feedUrl }
+}
+
+/// A feed item from `GET /api/podcasts/:id/archive`; `isStored` ones are already synced episodes.
+struct ArchiveEpisode: Codable, Hashable, Identifiable, Sendable {
+    let id: String
+    let isStored: Bool
+    let guid: String
+    let title: String
+    let summary: String
+    let publishedAt: String?
+    let durationSeconds: Double
+    let audioUrl: String
+    let audioSizeBytes: Int64
+    let audioType: String?
+    let artworkUrl: String?
+    let chaptersUrl: String?
+    let transcriptUrl: String?
+
+    func episode(podcastId: String) -> Episode {
+        Episode(
+            id: id,
+            podcastId: podcastId,
+            guid: guid,
+            title: title,
+            summary: summary,
+            publishedAt: publishedAt.flatMap(Instant.parse) ?? .distantPast,
+            durationSeconds: durationSeconds,
+            audioUrl: audioUrl,
+            audioSizeBytes: audioSizeBytes,
+            artworkUrl: artworkUrl,
+            chaptersUrl: chaptersUrl,
+            transcriptUrl: transcriptUrl
+        )
+    }
+}
+
+struct PodcastPollResult: Codable, Hashable, Sendable {
+    let podcastId: String
+    let title: String
+    let status: String
+    let added: Int
+    let error: String?
+}
+
+struct PodcastRefreshResult: Codable, Hashable, Sendable {
+    let polled: [PodcastPollResult]
+    let pending: Int
+}
+
+struct OPMLImportSummary: Codable, Hashable, Sendable {
+    let podcasts: Int
+    let subscribed: Int
+    let seededStates: Int
+    let seededPlaylists: Int
+    let polled: [PodcastPollResult]
+    let pending: Int
+}
+
+struct PodcastServiceError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+/// Owner-authenticated client for the server's `/api/podcasts` routes. Every write lands in the synced
+/// tables server-side, so callers never patch catalog rows locally; sync brings them down.
+struct PodcastService: Sendable {
+    /// Polls one batch per call; the server caps each call at 8 feeds.
+    static let pollBatch = 8
+
+    var baseURL: URL = AppEnvironment.apiURL
+    var token: @Sendable () -> String = { AppEnvironment.ownerToken }
+
+    private struct Subscribed: Decodable { let addedEpisodes: Int }
+    private struct SearchResponse: Decodable { let results: [PodcastSearchResult] }
+    private struct ArchiveResponse: Decodable { let items: [ArchiveEpisode] }
+    private struct MaterializeResponse: Decodable { let ids: [String] }
+    private struct ErrorBody: Decodable { let error: String? }
+    private struct Empty: Decodable {}
+
+    @discardableResult
+    func subscribe(feedUrl: String) async throws -> Int {
+        try await send("POST", "api/podcasts", body: ["feedUrl": feedUrl], as: Subscribed.self).addedEpisodes
+    }
+
+    func unsubscribe(podcastId: String, purge: Bool = false) async throws {
+        _ = try await send("DELETE", "api/podcasts/\(podcastId)", query: purge ? [URLQueryItem(name: "purge", value: "1")] : [], as: Empty.self)
+    }
+
+    @discardableResult
+    func refresh(podcastId: String? = nil) async throws -> PodcastRefreshResult {
+        let body: [String: String] = podcastId.map { ["podcastId": $0] } ?? [:]
+        return try await send("POST", "api/podcasts/refresh", body: body, as: PodcastRefreshResult.self)
+    }
+
+    /// Polls batches until every subscribed feed was fetched once (the server picks the stalest each time).
+    func refreshAll(subscribedCount: Int) async throws {
+        let rounds = max(1, Int((Double(subscribedCount) / Double(Self.pollBatch)).rounded(.up)))
+        for _ in 0..<rounds {
+            try Task.checkCancellation()
+            try await refresh()
+        }
+    }
+
+    func search(_ term: String) async throws -> [PodcastSearchResult] {
+        try await send("GET", "api/podcasts/search", query: [URLQueryItem(name: "q", value: term)], as: SearchResponse.self).results
+    }
+
+    func archive(podcastId: String) async throws -> [ArchiveEpisode] {
+        try await send("GET", "api/podcasts/\(podcastId)/archive", as: ArchiveResponse.self).items
+    }
+
+    /// Stores archive items as synced episodes (with a manual `media_state` so pruning keeps them).
+    @discardableResult
+    func materialize(podcastId: String, items: [ArchiveEpisode]) async throws -> [String] {
+        try await send("POST", "api/podcasts/\(podcastId)/archive", body: ["items": items], as: MaterializeResponse.self).ids
+    }
+
+    func importOPML(_ xml: String) async throws -> OPMLImportSummary {
+        try await send("POST", "api/podcasts/import-opml", body: ["xml": xml], as: OPMLImportSummary.self)
+    }
+
+    private func send<Response: Decodable>(
+        _ method: String,
+        _ path: String,
+        query: [URLQueryItem] = [],
+        body: (some Encodable)? = nil as String?,
+        as _: Response.Type
+    ) async throws -> Response {
+        var url = baseURL.appending(path: path)
+        if !query.isEmpty { url.append(queryItems: query) }
+        var request = URLRequest(url: url, timeoutInterval: 60)
+        request.httpMethod = method
+        request.setValue("Bearer \(token())", forHTTPHeaderField: "Authorization")
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(body)
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let message = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error
+            throw PodcastServiceError(message: message ?? "The server answered HTTP \(status).")
+        }
+        return try JSONDecoder().decode(Response.self, from: data)
+    }
+}
