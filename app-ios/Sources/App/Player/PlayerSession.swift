@@ -437,7 +437,6 @@ final class PlayerSession {
         loadGeneration += 1
         let generation = loadGeneration
         flushProgressToSync(isFinished: false)
-        lastSyncedSmartSpeedSaved = 0
 
         let stored = try? await store.read { db in
             (
@@ -492,6 +491,8 @@ final class PlayerSession {
                 skipSegments: item.skipSegments
             )
             guard generation == loadGeneration else { return }
+            // Reset only now: `engine.load` halts the outgoing item, and that stop flushes its savings again.
+            lastSyncedSmartSpeedSaved = 0
             currentItem = hydrated
             lastChapterIndexForSleep = activeChapterIndex
             lastNowPlayingChapterIndex = activeChapterIndex
