@@ -3,16 +3,9 @@ import { appendFileSync } from "node:fs";
 import { extname } from "node:path";
 import { env } from "node:process";
 
-const {
-  SCAFFOLD_TYPE: kind,
-  BASE_SHA: base,
-  HEAD_SHA: head,
-  EVENT_NAME: event,
-  GITHUB_OUTPUT: output,
-} = env;
-if (!kind || !head || !event || !output) throw new Error("Missing change detection environment");
+const { BASE_SHA: base, HEAD_SHA: head, EVENT_NAME: event, GITHUB_OUTPUT: output } = env;
+if (!head || !event || !output) throw new Error("Missing change detection environment");
 
-// A force-push (setup-new-app's overwrite mode) leaves `before` pointing at a commit the new history lacks.
 const missingBase =
   !base ||
   /^0+$/.test(base) ||
@@ -25,12 +18,12 @@ const paths = (
   (name) =>
     name && ![".md", ".rst"].includes(extname(name).toLowerCase()) && !name.startsWith("docs/"),
 );
+const common = full || paths.some((name) => name.startsWith(".github/"));
 const swift =
-  full ||
+  common ||
   paths.some(
     (name) =>
-      kind === "swift" ||
-      [".github/", "app-ios/", ".env", ".bun-version"].some((prefix) => name.startsWith(prefix)) ||
+      ["app-ios/", ".env", ".bun-version"].some((prefix) => name.startsWith(prefix)) ||
       ["package.json", "bun.lock", "bun.lockb"].includes(name),
   );
 

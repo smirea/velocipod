@@ -1,31 +1,34 @@
 # velocipod
 
-Private, single-user audio player for iOS 27+ and macOS 27+ that merges **Overcast** (podcasts) and **Audible** (audiobooks) into one customizable app.
+Private, single-user iOS 27 audio player combining **Overcast** (podcasts) and **Audible** (audiobooks) into one offline-first native app.
 
-Built strictly for one user — no accounts, onboarding flows, or public distribution overhead.
+## Stack
 
-## What it aims to do
+- **iOS app (`app-ios/`)**: Native SwiftUI (iOS 27, Liquid Glass), custom `AVAudioEngine` DSP (Smart Speed + Voice Boost LUFS), GRDB SQLite + [`smirea/sync-engine`](https://github.com/smirea/sync-engine), shake-to-feedback via [`smirea/feedback-engine`](https://github.com/smirea/feedback-engine) (`a/VelociPod` in ProcrastiMate).
+- **Backend & infra (`server/`, `shared/`, `wrangler.jsonc`)**: Single Cloudflare Worker at `https://velocipod.stf.lol` with a SQLite Durable Object (`Space`) for sync, private Cloudflare R2 (`velocipod-media` for immutable audiobooks/covers/PDFs, `velocipod-backups` for daily SQLite dumps), and podcast RSS polling.
+- **Environment (`env-manager`)**: Root `.env` schema with `dev` (local) and `prod` environments.
 
-- **Podcasts**: Standard RSS feeds, Overcast-style Smart Playlists, per-podcast episode retention limits, auto-download controls, OPML import, and download-first playback.
-- **Audiobooks**: Cloud-backed audiobook library (`.m4b` and multi-file `.mp3`) with selective on-device downloads/offloading so the full library never needs to live on the phone.
-- **Audio engine**: Custom real-time DSP with speed control, Smart Speed (dynamic silence compression), and Voice Boost (LUFS loudness normalization + dynamics).
-- **UX**: Overcast's focused, low-chrome information architecture rendered natively in iOS 27 / macOS 27 Liquid Glass.
-- **Future**: Hook points for integrating a personal podcast ad-extraction pipeline (not implemented yet).
+## Running locally
 
-## Running
-
-Requires Bun and Xcode 27 or newer.
+Requires Bun and Xcode 27+.
 
 ```sh
-./scripts/run               # build, launch, and relaunch on save
-./scripts/run --targets     # list devices and simulators
-./scripts/run -t simulator  # or -t mac, -t "iPhone 17"
+bun install
+env-manager gen --local
+bun run start:server          # local SQLite + disk media bucket on http://127.0.0.1:6161
+bun run start:ios             # build, launch, and rebuild on save
 ```
 
-Open [App.xcodeproj](App.xcodeproj) with the shared `App` scheme to debug. Physical devices need signing: pass `--team YOUR_TEAM_ID` or set `SWIFT_RUN_DEVELOPMENT_TEAM`.
+Ingest audiobooks (local or production R2):
+
+```sh
+bun run audiobooks import ~/Downloads/audiobooks --env local --only Antifragile
+bun run audiobooks import ~/Downloads/audiobooks --env prod
+bun run audiobooks add /path/to/book.m4b --env prod
+```
 
 ## Docs
 
-- [AGENTS.md](AGENTS.md) — product constraints, UX direction, dev workflow, and testing rules.
-- [docs/research.md](docs/research.md) — architecture research, Overcast/Audible feature breakdown, DSP design, iCloud vs. Cloudflare trade-offs, and roadmap.
+- [AGENTS.md](AGENTS.md) — product rules, monorepo layout, workflow, and testing.
+- [docs/research.md](docs/research.md) — audio DSP design, Overcast/Audible feature notes, and architecture decisions.
 - [.github/CI.md](.github/CI.md) — CI checks.

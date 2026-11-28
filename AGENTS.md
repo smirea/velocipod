@@ -1,43 +1,40 @@
 # Product
 
-- **Private, single-user app**: Velocipod combines **Overcast** (podcasts) and **Audible** (audiobooks) into one native SwiftUI app for a single user. Never design for multi-tenancy, public App Store discovery, onboarding wizards, or generic account systems.
-- **Selective storage**: The user should never have to download their entire library onto the phone.
-  - **Audiobooks**: Cloud-backed library with explicit download/offload per book (storage backend under evaluation — iCloud Drive container vs. Cloudflare R2; see `docs/research.md`).
-  - **Podcasts**: Overcast-style global and per-podcast controls for auto-download, episode retention limits (e.g., keep latest 1/3/5/all), auto-delete after completion, and manual download protection.
-- **Audio processing**: Custom `AVAudioEngine`-based playback pipeline supporting pitch-preserving speed controls, Smart Speed (dynamic silence compression, not hard clipping), and Voice Boost (LUFS loudness normalization + dynamics + limiting), with separate defaults for podcasts vs. audiobooks and per-show/per-book overrides.
-- **Future ad extraction (do not implement yet)**: The user plans to integrate an existing podcast ad-extraction script later. Keep the playback and episode models cleanly ready for it (non-destructive skip ranges and/or canonical processed audio URL overrides), and remember that Dynamic Ad Insertion (DAI) requires ad timestamps to match the exact downloaded audio bytes.
-- **Research & design reference**: See `docs/research.md` for detailed DSP, storage, infrastructure trade-offs, and implementation milestones.
+- **Private, single-user app**: Velocipod combines **Overcast** (podcasts) and **Audible** (audiobooks) into one native SwiftUI iPhone app (`com.stefan.velocipod`) for a single user. Never design for multi-tenancy, public App Store discovery, onboarding wizards, or generic account systems.
+- **Offline-first & selective storage**:
+  - Backed by **`smirea/sync-engine`** (GRDB SQLite locally on device, SQLite Durable Object `SPACE` on Cloudflare Workers at `https://velocipod.stf.lol`).
+  - Media files (audiobooks `.m4b`, covers `.jpg`, companion `.pdf`s) live in private Cloudflare R2 (`velocipod-media`) behind immutable content-addressed keys (`audiobooks/<id>/<sha256>.*`), streamed through `GET /api/media/*` with `Range`/206 support and bearer auth.
+  - Global storage budget (default: Unlimited / store everything, with a 2 GB free-space floor) + deterministic priority download/eviction planner (`StoragePlanner` in `Core`). Errs on the side of downloading offline when playback starts on Wi-Fi, with global and per-podcast/per-book cellular overrides.
+  - Podcasts support Overcast-style global and per-show controls for auto-download, keep latest `N` episodes, auto-delete played, intro/outro skip, priority, and manual/in-progress protection.
+- **Audio processing**: Custom `AVAudioEngine` pipeline (`ByteSource` decoder with `Int64` frames handling 22.05/44.1 kHz cleanly, producer-thread SkipSegment crossfader + Smart Speed + Voice Boost using measured integrated LUFS toward -14 LUFS, lock-free SPSC ring buffer, real-time `AVAudioSourceNode` → `AVAudioUnitTimePitch` → `PeakLimiter`), with separate defaults for podcasts vs. audiobooks and per-show/per-book overrides.
+- **Future ad extraction (do not implement yet)**: Keep `PlayableItem.skipSegments` clean in Swift so future non-destructive ad-skip ranges plug right in without speculative synced schema columns (`sync-engine` is additive-only).
+- **Feedback engine**: `smirea/feedback-engine` (`master`) is enabled in Debug & Release, wired to ProcrastiMate project `a/VelociPod` via shared keychain group `$(AppIdentifierPrefix)com.stefan.shared`, plus optional `POST /api/feedback` GitHub webhook.
+  - When you build or change a SwiftUI screen, row, card, or chart, follow Feedback's accessibility skill. Read the latest with `gh api repos/smirea/feedback-engine/contents/packages/web/skills/feedback-accessibility/SKILL.md -H 'Accept: application/vnd.github.raw'`.
 
 # UX
 
-- Follow **Overcast's high-level design**: fast, focused, low-chrome, playlist- and library-first home screen, persistent floating mini-player, slide-up Now Playing sheet with swipeable panes (Info/Show Notes, Player, Audio Effects/Chapters/Bookmarks), swipe gestures on episode rows, and accidental-seek undo.
-- Build natively with **Liquid Glass** (iOS 27 / macOS 27): native glass surfaces and controls (`glassEffect`, `GlassEffectContainer`, `.tabViewBottomAccessory`, `.tabBarMinimizeBehavior(.onScrollDown)`), clean typography, and zero visual clutter.
+- Follow **Overcast's high-level design**: fast, focused, low-chrome, color-coded playlist pills & library-first home screen, persistent floating mini-player, slide-up Now Playing sheet with swipeable panes (Player, Chapters & Bookmarks, Show Notes & PDF, Audio Effects), swipe gestures on rows, Smart Resume, and Undo Large Seek.
+- Build natively with **Liquid Glass** (iOS 27): `.tabViewBottomAccessory`, `.tabBarMinimizeBehavior(.onScrollDown)`, `.glassEffect`, `GlassEffectContainer`, and `DesignSystem/` helpers (`Buttons.swift`, `Theme.swift`, `RowSwipe.swift`).
 
-# Stack
+# Monorepo Layout & Stack
 
-- Language: Swift
-- Package Manager: Swift Package Manager
-- Minimum targets: iOS 27 and macOS 27
-- Keep dependencies rare and intentional
+- `shared/db/schema.ts`: Single source of truth for synced tables (Drizzle + `sync-engine/schema`). Catalog tables (`audiobooks`, `episodes`) are split from user-owned `media_state` so catalog re-imports/polls never overwrite playback progress or overrides. After changing it, run `bun run generate` and commit `app-ios/Sources/Core/Sync/Generated/SyncSchema.swift`.
+- `server/`: Shared HTTP router (`api.ts`), local Bun dev server (`index.ts` over `.data/<checkout>.sqlite` + local disk bucket with HTTP `Range`), and Cloudflare Worker + `Space` Durable Object (`worker.ts`, declarative config in `wrangler.jsonc`). Only two environments exist: local dev and production (`velocipod.stf.lol`).
+- `scripts/`: `generate.ts`, `check-generated.ts`, `secrets.ts`, `audiobooks.ts` (direct R2 S3 multipart ingestion + `ffmpeg ebur128` LUFS + `library.json` seed), `import-opml.ts`, `wrangler-dev.ts`.
+- `app-ios/`: iPhone-only SwiftUI app (`IPHONEOS_DEPLOYMENT_TARGET = 27.0`, `TARGETED_DEVICE_FAMILY = 1`), Swift 6, GRDB + SyncEngine + Feedback.
+- Environment variables live in root `.env` (`env-manager` project `velocipod`, `dev` and `prod` environments). Targets: `server`, `app-ios` (`Config/LocalSecrets.xcconfig` + `Config/check-env.sh`), `scripts`.
 
-# Development
+# Development & Commands
 
-- Run `./scripts/run` to build, install, and launch the app, with automatic rebuild and relaunch after saving. Requires Bun and Xcode. Stop with Ctrl-C, or use `--no-watch` for one launch.
-- Use `./scripts/run --targets` to list devices and simulators; `*` marks the effective default. Select with `-t simulator`, `-t mac`, or `-t "iPhone 17"` (also accepts an identifier). It opens Device Hub on Xcode 27 or Simulator.app on earlier Xcode versions.
-- Selection precedence is `-t` / `--target`, then `SWIFT_RUN_DEFAULT_TARGET`, then a connected iOS device, booted simulator, available simulator, or My Mac. Duplicate simulator names prefer a booted instance, then the newest runtime; use an identifier to select exactly. Add simulator runtimes in Xcode's settings.
-- Agents run simulators headless: `./scripts/run -t "$(agent-simulator udid)" --headless` builds, installs, and launches without opening Simulator.app or Device Hub, booting the simulator while the app builds. `agent-simulator udid` creates and claims the worktree's own simulator, named after the worktree directory (`udid 2` for a second one). Never pick or create one with `xcrun simctl create`.
-- When the launcher targets a simulator it runs `agent-simulator claim`, and before a headless boot `agent-simulator wait`, which holds the boot while the Mac is busy. Exit code 3 means rerun the same command. Both are skipped where `~/bin/agent-simulator` is missing, as in CI.
-- Drive the simulator only with the command T3 Code's `device_open` returns, tapping by label (`press 'label="Save"' --settle`), and look at it with `device_screenshot`. Never write a wrapper around `simctl` or `idb` for taps or screenshots.
-- Settling the thread, or merging its PR, stops and deletes the worktree's simulators. `agent-simulator stop` shuts them down earlier.
-- `--pair-watch` pairs the simulator with a watch (the newest model on the newest watchOS, reusing an existing pair), boots both while the app builds, and installs and launches an embedded watch app. `./scripts/run -t <udid> --delete` (a udid only, never a name) shuts down and deletes the simulator and its paired watches; `simctl delete` of the phone alone leaves the watch behind.
-- `./scripts/run` grants every `simctl privacy` service on a first install, so simulators start on the default, granted path. It skips later installs because the grant also resets HealthKit access. To test a denied state, run `xcrun simctl privacy <udid> revoke <service> <bundle id>` first. HealthKit has no `simctl` service.
-- Physical devices need Xcode pairing, Developer Mode, and an unlocked screen. Configure automatic signing in Xcode, pass `--team`, or set `SWIFT_RUN_DEVELOPMENT_TEAM`.
-- Edit SwiftUI code and resources in `Sources/App`; Xcode picks up new files automatically. Open `App.xcodeproj` and use the shared `App` scheme for debugging.
-- Build errors leave the watcher running; fix the error and save again. Build output is in `DerivedData/device/build.log`, `DerivedData/simulator/build.log`, or `DerivedData/mac/build.log`.
-- Use the Xcode project for simulator builds and bundled resources; `swift run` launches the macOS executable.
+- `bun run start:server` — start local Bun API + sync + media server (zero cloud services).
+- `bun run start:ios` (or `cd app-ios && ./scripts/run`) — build, install, and launch iOS app with live rebuild on save.
+- Agents run simulators headless: `cd app-ios && ./scripts/run -t "$(agent-simulator udid)" --headless --no-watch` (starts the worktree's server automatically, claims/boots simulator, ad-hoc signs entitlements). Drive simulator only via T3 Code's `device_open` (`agent-device`) and `device_screenshot`.
+- `bun run audiobooks import ~/Downloads/audiobooks --env local --only <asin-or-title>` — ingest books into local dev (or `--env prod` for Cloudflare R2 + prod sync space).
+- `bun run generate` — regenerate `app-ios/Sources/Core/Sync/Generated/SyncSchema.swift`.
+- `bun run lint:ci && bun run typecheck && bun run test && bun run build` — full TypeScript + Wrangler dry-run checks.
+- `bun run secrets:push | secrets:github | secrets:check | env:ios` — sync `env-manager` `prod` values to Worker, GitHub Actions, and Release iOS xcconfig.
 
-# Logic and tests
+# Logic and Tests
 
-- `Sources/Core` is a library with no UI or device framework imports (SwiftUI, UIKit, HealthKit, WidgetKit, ActivityKit). Logic with rules worth testing lives there, with `public` on what the app uses, and `Sources/App` reads it through `import Core`. A logic type that needs a color, an icon, or a view gets it from an extension in `Sources/App`.
-- Tests cover `Core` only and run with `swift test` on the Mac in about a second, with no app build and no simulator. The app target has no test target, so don't add one. The first test adds `Tests/CoreTests/` and `.testTarget(name: "CoreTests", dependencies: ["Core"])` to `Package.swift`. Read the `tests` skill for what earns a test.
-- `swift test` also compiles `Sources/App` for macOS, so it is the fastest compile check. CI runs it as the `package` job and builds the Xcode project as the `app` job.
+- `app-ios/Sources/Core` contains pure Swift logic with no UI or device framework imports (enforced by `bun app-ios/scripts/lint-swift.ts`). Xcode compiles `Sources/Core` directly into the `App` target (no `import Core` or `public` boilerplate), while `app-ios/Package.swift` builds `Core` + `CoreTests` so `cd app-ios && swift test` runs in ~1 second on macOS with no simulator.
+- Follow the `tests` skill: commit tests only for decided business rules, invariants, and contracts that run in milliseconds in-process.

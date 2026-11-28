@@ -1,0 +1,33 @@
+pre-commit:
+  jobs:
+    - name: not-bare
+      run: bun --no-env-file scripts/check-not-bare.ts
+    - name: worktree-check
+      run: '[ ! -x "$HOME/bin/agent-t3-worktree" ] || "$HOME/bin/agent-t3-worktree" check --heal'
+    - group:
+        parallel: true
+        jobs:
+          - name: fix
+            glob: "*.{js,mjs,mts,ts,tsx,jsx}"
+            run: bunx oxlint --fix --no-error-on-unmatched-pattern {staged_files}
+            stage_fixed: true
+          - name: typecheck
+            glob: "*.{js,mjs,mts,ts,tsx,json,jsonc}"
+            run: bun run typecheck
+          - name: test
+            glob: "*.{js,mjs,mts,ts,tsx,json}"
+            run: unset $(git rev-parse --local-env-vars); bun run test
+          - name: generated
+            run: bun scripts/check-generated.ts
+          - name: swift-lint
+            glob: "*.swift"
+            run: bun app-ios/scripts/lint-swift.ts {staged_files}
+          - name: swift-test
+            root: app-ios/
+            glob: "*.swift"
+            run: unset $(git rev-parse --local-env-vars); swift test --quiet
+
+pre-push:
+  commands:
+    not-bare:
+      run: bun --no-env-file scripts/check-not-bare.ts

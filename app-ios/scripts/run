@@ -1,0 +1,394 @@
+#!/usr/bin/env bun
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { withBuildLock } from "./build-lock.ts";
+import { refreshOwnPackages } from "./own-packages.ts";
+import { agentCommand, parseDotenv, readOverride } from "../../scripts/lib.ts";
+
+const root = resolve(import.meta.dir, "..");
+const repo = resolve(root, "..");
+const serverPid = join(repo, ".data", "server.pid");
+const runCommand = "./scripts/run";
+const children = new Set<Bun.Subprocess>();
+const { values } = parseArgs({
+  options: {
+    target: { type: "string", short: "t" },
+    targets: { type: "boolean" },
+    watch: { type: "boolean", short: "w", default: true },
+    "no-watch": { type: "boolean" },
+    headless: { type: "boolean" },
+    delete: { type: "boolean" },
+    stop: { type: "boolean" },
+    "no-seed": { type: "boolean" },
+    team: { type: "string", default: process.env.SWIFT_RUN_DEVELOPMENT_TEAM },
+    help: { type: "boolean", short: "h" },
+  },
+});
+
+const launchArguments = values["no-seed"] ? ["-noSeed"] : [];
+
+type Target = {
+  kind: "device" | "simulator" | "mac";
+  name: string;
+  id: string;
+  destination: string;
+  state: string;
+  runtime?: string;
+};
+
+async function command(args: string[], capture = false, log?: number, env?: Record<string, string>) {
+  const child = Bun.spawn(args, {
+    cwd: root,
+    env: env ? { ...process.env, ...env } : undefined,
+    stdin: "ignore",
+    stdout: log ?? (capture ? "pipe" : "inherit"),
+    stderr: log ?? (capture ? "pipe" : "inherit"),
+  });
+  children.add(child);
+  try {
+    const [code, output, error] = await Promise.all([
+      child.exited,
+      capture ? new Response(child.stdout).text() : "",
+      capture ? new Response(child.stderr).text() : "",
+    ]);
+    if (code !== 0) throw new Error(`${args[0]} failed (${code}).${error ? `\n${error}` : ""}`);
+    return output;
+  } finally {
+    children.delete(child);
+  }
+}
+
+async function targets(): Promise<Target[]> {
+  const [devices, simulators] = await Promise.all([
+    command(["xcrun", "devicectl", "list", "devices", "--json-output", "-"], true),
+    command(["xcrun", "simctl", "list", "devices", "available", "--json"], true),
+  ]);
+  const result: Target[] = [];
+  for (const device of JSON.parse(devices).result.devices) {
+    const hardware = device.properties?.hardware ?? device.hardwareProperties;
+    const state = device.properties?.state ?? device.deviceProperties;
+    const connection = device.properties?.connection ?? device.connectionProperties;
+    if (hardware.reality !== "physical" || hardware.platform !== "iOS") continue;
+    result.push({
+      kind: "device",
+      name: state.name,
+      id: device.identifier,
+      destination: `platform=iOS,id=${hardware.udid}`,
+      state: connection.state ?? connection.tunnelState,
+    });
+  }
+  for (const [runtime, list] of Object.entries(JSON.parse(simulators).devices) as [string, any[]][]) {
+    const version = runtime.match(/\.iOS-(\d+.*)$/)?.[1];
+    if (!version || Number(version.split("-")[0]) < 27) continue;
+    for (const device of list) {
+      result.push({
+        kind: "simulator",
+        name: device.name,
+        id: device.udid,
+        destination: `platform=iOS Simulator,id=${device.udid}`,
+        state: device.state.toLowerCase(),
+        runtime: `iOS ${version.replaceAll("-", ".")}`,
+      });
+    }
+  }
+  return result;
+}
+
+function selectTarget(all: Target[]): Target {
+  const requested = values.target ?? (process.env.SWIFT_RUN_DEFAULT_TARGET?.trim() || undefined);
+  const ranked = [...all].sort((a, b) => {
+    const score = (target: Target) =>
+      target.kind === "device"
+        ? target.state === "connected"
+          ? 0
+          : 4
+        : target.kind === "simulator"
+          ? target.state === "booted"
+            ? 1
+            : 2
+          : 3;
+    return (
+      score(a) - score(b) ||
+      (b.runtime ?? "").localeCompare(a.runtime ?? "", undefined, { numeric: true })
+    );
+  });
+  if (!requested) return ranked[0]!;
+  const matches = ranked.filter((target) =>
+    requested === "simulator"
+      ? target.kind === "simulator"
+      : target.id.toLowerCase() === requested.toLowerCase() ||
+        target.name.toLowerCase() === requested.toLowerCase(),
+  );
+  if (!matches.length) throw new Error(`No matching target: ${requested}. Use ${runCommand} --targets.`);
+  return matches[0]!;
+}
+
+function snapshot(project: string) {
+  const hash = createHash("sha256");
+  for (const directory of ["Sources", "Config", project]) {
+    if (!existsSync(join(root, directory))) continue;
+    for (const file of readdirSync(join(root, directory), { recursive: true }).map(String).sort()) {
+      if (file.split("/").includes("xcuserdata") || basename(file) === ".DS_Store") continue;
+      try {
+        const data = readFileSync(join(root, directory, file));
+        hash.update(join(directory, file)).update("\0").update(data).update("\0");
+      } catch (error: any) {
+        if (!["EISDIR", "ENOENT"].includes(error.code)) throw error;
+      }
+    }
+  }
+  return hash.digest("hex");
+}
+
+let booting: Promise<void> | undefined;
+
+async function deploy(target: Target, project: string) {
+  console.log(`Building for ${target.name}${target.runtime ? ` (${target.runtime})` : ""}…`);
+  const build = join(root, "DerivedData", target.kind);
+  mkdirSync(build, { recursive: true });
+  const log = join(build, "build.log");
+  const fd = openSync(log, "w");
+  booting ??=
+    target.kind === "simulator"
+      ? command(["xcrun", "simctl", "bootstatus", target.id, "-b"], true).then(() => undefined).finally(() => {
+          booting = undefined;
+        })
+      : undefined;
+  booting?.catch(() => {});
+  const thisBoot = booting;
+  try {
+    await withBuildLock(build, () =>
+      command(
+        [
+          "xcodebuild",
+          "-quiet",
+          "-project",
+          project,
+          "-scheme",
+          basename(project, ".xcodeproj"),
+          "-configuration",
+          "Debug",
+          "-destination",
+          target.destination,
+          "-derivedDataPath",
+          build,
+          "-clonedSourcePackagesDirPath",
+          join(root, "DerivedData", "SourcePackages"),
+          ...(target.kind === "device"
+            ? ["-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration"]
+            : ["CODE_SIGN_IDENTITY=-"]),
+          ...(values.team ? [`DEVELOPMENT_TEAM=${values.team}`] : []),
+          "build",
+        ],
+        false,
+        fd,
+      ),
+    );
+  } catch (error) {
+    const output = readFileSync(log, "utf8");
+    if (!output) throw error;
+    console.error(output);
+    throw new Error(`Build failed. See ${log}.`);
+  } finally {
+    closeSync(fd);
+  }
+  const products = join(
+    build,
+    "Build/Products",
+    { device: "Debug-iphoneos", simulator: "Debug-iphonesimulator", mac: "Debug" }[target.kind],
+  );
+  const apps = readdirSync(products).filter(
+    (file) => file.endsWith(".app") && !file.endsWith("-Runner.app"),
+  );
+  if (apps.length !== 1) throw new Error(`Expected one app in ${products}; found ${apps.length}.`);
+  const app = join(products, apps[0]!);
+  const plist = join(app, "Info.plist");
+  const bundle = (await command(["plutil", "-extract", "CFBundleIdentifier", "raw", plist], true)).trim();
+  if (target.kind === "simulator") {
+    await thisBoot;
+    target.state = "booted";
+    if (existsSync(join(process.env.HOME ?? "", "bin", "agent-simulator"))) {
+      await command([agentCommand("agent-simulator"), "claim", target.id], true);
+    }
+    const developer = process.env.DEVELOPER_DIR ?? (await command(["xcode-select", "-p"], true)).trim();
+    const simulator = join(developer, "Applications/Simulator.app");
+    if (!values.headless)
+      await command(
+        existsSync(simulator)
+          ? ["open", "-a", simulator, "--args", "-CurrentDeviceUDID", target.id]
+          : ["open", "-a", join(dirname(developer), "Applications/DeviceHub.app"), `devices://device/open?id=${target.id}`],
+      );
+    await command(["xcrun", "simctl", "install", target.id, app]);
+    await command([
+      "xcrun",
+      "simctl",
+      "launch",
+      "--terminate-running-process",
+      target.id,
+      bundle,
+      ...launchArguments,
+    ]);
+  } else if (target.kind === "device") {
+    await command(["xcrun", "devicectl", "device", "install", "app", "--device", target.id, app]);
+    await command([
+      "xcrun",
+      "devicectl",
+      "device",
+      "process",
+      "launch",
+      "--device",
+      target.id,
+      "--terminate-existing",
+      bundle,
+    ]);
+  }
+  console.log(`App is running on ${target.name}.`);
+}
+
+async function listening(port: string) {
+  try {
+    await fetch(`http://127.0.0.1:${port}/status`, { signal: AbortSignal.timeout(1000) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function ensureServer() {
+  const override = readOverride(repo) ?? {};
+  const port = override.API_PORT ?? parseDotenv(readFileSync(join(repo, ".env"), "utf8")).API_PORT;
+  if (!port) throw new Error(`No API_PORT in ${repo}/.env.override or .env.`);
+  if (await listening(port)) return;
+  mkdirSync(dirname(serverPid), { recursive: true });
+  const log = join(repo, ".data", "server.log");
+  const out = openSync(log, "a");
+  const server = spawn("bun", ["run", "start"], {
+    cwd: join(repo, "server"),
+    detached: true,
+    stdio: ["ignore", out, out],
+    env: { ...process.env, ...override },
+  });
+  server.unref();
+  closeSync(out);
+  writeFileSync(serverPid, String(server.pid));
+  for (let i = 0; i < 60 && !(await listening(port)); i++) await Bun.sleep(500);
+  if (!(await listening(port)))
+    throw new Error(`The server didn't answer on port ${port} within 30 seconds. See ${log}.`);
+  console.log(`Started the server on port ${port} (pid ${server.pid}, log ${log}).`);
+}
+
+async function stop() {
+  if (existsSync(serverPid)) {
+    const pid = Number(readFileSync(serverPid, "utf8"));
+    try {
+      process.kill(-pid, "SIGTERM");
+      console.log(`Stopped the server (pid ${pid}).`);
+    } catch (error: any) {
+      if (error.code !== "ESRCH") throw error;
+    }
+    unlinkSync(serverPid);
+  }
+  if (existsSync(join(process.env.HOME ?? "", "bin", "agent-simulator"))) {
+    await command([agentCommand("agent-simulator"), "stop"]);
+  }
+}
+
+async function deleteSimulator(target: Target) {
+  if (values.target?.toLowerCase() !== target.id.toLowerCase()) {
+    throw new Error("--delete needs -t <udid>.");
+  }
+  if (target.kind !== "simulator") throw new Error("--delete only deletes simulators.");
+  await command(["xcrun", "simctl", "shutdown", target.id], true).catch(() => {});
+  await command(["xcrun", "simctl", "delete", target.id], true);
+  console.log(`Deleted ${target.name}.`);
+}
+
+async function main() {
+  if (values.help) {
+    console.log(
+      `Usage: ${runCommand} [-t simulator|<target-name-or-id>] [--targets] [--watch|-w] [--no-watch] [--headless] [--delete] [--stop] [--no-seed] [--team TEAM_ID]`,
+    );
+    return;
+  }
+  if (values.stop) return stop();
+  const all = await targets();
+  const target = selectTarget(all);
+  if (values.targets) {
+    console.table(
+      all.map(({ kind, name, state, runtime, id }) => ({
+        default: id === target.id ? "*" : "",
+        target: name,
+        kind,
+        state,
+        runtime: runtime ?? "",
+        id,
+      })),
+    );
+    return;
+  }
+  if (values.delete) return deleteSimulator(target);
+  console.log(`Selected ${target.name} (${target.kind}${target.runtime ? `, ${target.runtime}` : ""}).`);
+  if (target.kind === "simulator" && existsSync(join(process.env.HOME ?? "", "bin", "agent-simulator"))) {
+    const simulator = agentCommand("agent-simulator");
+    await command([simulator, "claim", target.id]);
+    if (values.headless) {
+      const wait = Bun.spawnSync([simulator, "wait", target.id], {
+        cwd: root,
+        stdio: ["ignore", "inherit", "inherit"],
+      });
+      if (wait.exitCode) process.exit(wait.exitCode);
+    }
+  }
+  if (values.headless && target.kind === "simulator") await ensureServer();
+  const projects = readdirSync(root).filter((file) => file.endsWith(".xcodeproj"));
+  if (projects.length !== 1) throw new Error("Expected one Xcode project in app-ios/.");
+  const project = projects[0]!;
+  mkdirSync(join(root, "DerivedData"), { recursive: true });
+  await refreshOwnPackages(join(root, "DerivedData", "SourcePackages"));
+  const watch = values.watch && !values["no-watch"];
+  let previous = snapshot(project);
+  const launch = async () => {
+    try {
+      await deploy(target, project);
+    } catch (error: any) {
+      if (!watch) throw error;
+      console.error(`${error.message}\nStill watching; save a change to retry.`);
+    }
+  };
+  await launch();
+  if (!watch) return;
+  console.log("Watching app source and configuration. Ctrl-C stops watching.");
+  while (true) {
+    await Bun.sleep(750);
+    const current = snapshot(project);
+    if (current === previous) continue;
+    await Bun.sleep(750);
+    if (snapshot(project) !== current) continue;
+    previous = current;
+    await launch();
+  }
+}
+
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => {
+    for (const child of children) child.kill(signal);
+    console.log("\nStopped.");
+    process.exit(0);
+  });
+}
+await main().catch((error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+});

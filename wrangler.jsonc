@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "velocipod",
+  "main": "server/src/worker.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "routes": [{ "pattern": "velocipod.stf.lol", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
+  // Scheduled work (daily R2 SQLite backup + periodic podcast RSS refresh) runs via Durable Object Alarms
+  // in `OwnerSpace.alarm()` instead of Cron Triggers so we don't consume Workers Free's 5-cron account cap.
+  "vars": { "APP_ENV": "production" },
+  "durable_objects": { "bindings": [{ "name": "SPACE", "class_name": "Space" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Space"] }],
+  "r2_buckets": [
+    // Private immutable media: audiobooks (.m4b), covers (.jpg), companion PDFs (.pdf).
+    { "binding": "MEDIA", "bucket_name": "velocipod-media" },
+    // Daily SQLite DO JSON dumps (newest 30 retained).
+    { "binding": "BACKUPS", "bucket_name": "velocipod-backups" }
+  ],
+  "observability": { "enabled": true }
+}

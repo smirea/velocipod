@@ -11,7 +11,14 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  API_URL: http://127.0.0.1:6161
+  API_PORT: 6161
+  APP_ENV: development
+  PROCRASTIMATE_PROJECT_ID: 1296b873-d324-45a3-b74d-80877a8c94f5
+  PROD_API_URL: https://velocipod.stf.lol
 
 defaults:
   run:
@@ -36,8 +43,38 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           EVENT_NAME: ${{ github.event_name }}
-          SCAFFOLD_TYPE: swift
         run: bun .github/scripts/changes.ts
+
+  bun:
+    name: ${{ matrix.task }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        task: ["lint:ci", typecheck, test, build]
+    env:
+      CI: "true"
+      LEFTHOOK: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('.bun-version') }}-${{ hashFiles('bun.lock', 'bun.lockb') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('.bun-version') }}-
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Run ${{ matrix.task }}
+        env:
+          TASK: ${{ matrix.task }}
+        run: bun run "$TASK"
 
   swift:
     name: ${{ matrix.task }} (Swift)
@@ -50,7 +87,7 @@ jobs:
       matrix:
         task: [package, app]
     env:
-      SWIFT_DIRECTORY: .
+      SWIFT_DIRECTORY: app-ios
       CI: "true"
       LEFTHOOK: "0"
     steps:
@@ -69,11 +106,23 @@ jobs:
         if: needs.changes.outputs.swift == 'true'
         with:
           bun-version-file: .bun-version
-
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: needs.changes.outputs.swift == 'true'
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('.bun-version') }}-${{ hashFiles('bun.lock', 'bun.lockb') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('.bun-version') }}-
+      - name: Install dependencies
+        if: needs.changes.outputs.swift == 'true'
+        run: bun install --frozen-lockfile
       - name: Identify Xcode and Swift toolchain
         if: needs.changes.outputs.swift == 'true'
         id: toolchain
         run: |
+          xcode=$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)
+          test -n "$xcode" || { echo 'The app targets iOS 27 and needs Xcode 27 on the runner.'; exit 1; }
+          sudo xcode-select -s "$xcode"
           xcodebuild -version
           swift --version
           echo "key=$( { xcodebuild -version; swift --version; } | shasum -a 256 | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
@@ -85,9 +134,39 @@ jobs:
             ${{ env.SWIFT_DIRECTORY }}/.build/checkouts
             ${{ env.SWIFT_DIRECTORY }}/.build/artifacts
             ${{ env.SWIFT_DIRECTORY }}/.build/SourcePackages
-          key: ${{ runner.os }}-${{ runner.arch }}-spm-${{ steps.toolchain.outputs.key }}-${{ hashFiles(format('{0}/Package.swift', env.SWIFT_DIRECTORY), format('{0}/**/Package.resolved', env.SWIFT_DIRECTORY)) }}
+          key: ${{ runner.os }}-${{ runner.arch }}-spm-${{ steps.toolchain.outputs.key }}-${{ github.run_id }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-spm-${{ steps.toolchain.outputs.key }}-
       - name: Run Swift task
         if: needs.changes.outputs.swift == 'true'
         run: bun .github/scripts/swift.ts "${{ matrix.task }}"
+
+  deploy:
+    name: Deploy the Worker
+    needs: [bun, swift]
+    if: ${{ github.event_name == 'push' && !cancelled() && needs.bun.result == 'success' && needs.swift.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      LEFTHOOK: "0"
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Cloudflare credentials
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::Add the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID repository secrets with 'bun run secrets:github'."
+            exit 1
+          fi
+      - name: Required Worker secrets
+        run: bun scripts/secrets.ts verify
+      - name: Deploy
+        run: bunx wrangler deploy

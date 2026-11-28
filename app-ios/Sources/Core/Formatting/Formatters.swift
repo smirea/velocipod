@@ -1,0 +1,57 @@
+import Foundation
+
+enum Formatters {
+    static func clock(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded(.down)))
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let secs = total % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, secs)
+        }
+        return String(format: "%d:%02d", minutes, secs)
+    }
+
+    static func remaining(_ seconds: Double, rate: Double = 1.0) -> String {
+        let effectiveRate = max(0.5, rate)
+        let adjusted = max(0, seconds / effectiveRate)
+        let totalMinutes = Int((adjusted / 60).rounded(.up))
+        if totalMinutes < 1 { return "<1m left" }
+        let hours = totalMinutes / 60
+        let minutes = totalMinutes % 60
+        if hours > 0 && minutes > 0 { return "\(hours)h \(minutes)m left" }
+        if hours > 0 { return "\(hours)h left" }
+        return "\(minutes)m left"
+    }
+
+    static func duration(_ seconds: Double) -> String {
+        let totalMinutes = max(0, Int((seconds / 60).rounded()))
+        let hours = totalMinutes / 60
+        let minutes = totalMinutes % 60
+        if hours > 0 && minutes > 0 { return "\(hours)h \(minutes)m" }
+        if hours > 0 { return "\(hours)h" }
+        return "\(max(1, minutes))m"
+    }
+
+    static func bytes(_ count: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: max(0, count), countStyle: .file)
+    }
+
+    static func speed(_ rate: Double) -> String {
+        let rounded = (rate * 100).rounded() / 100
+        if rounded.truncatingRemainder(dividingBy: 0.1) == 0 {
+            return String(format: "%.1f×", rounded)
+        }
+        return String(format: "%.2f×", rounded)
+    }
+
+    static func timeSaved(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        if total < 60 { return "\(total)s" }
+        let minutes = total / 60
+        if minutes < 60 { return "\(minutes)m" }
+        let hours = minutes / 60
+        let remMin = minutes % 60
+        return remMin > 0 ? "\(hours)h \(remMin)m" : "\(hours)h"
+    }
+}

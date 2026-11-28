@@ -1,0 +1,7 @@
+// Worktree local values written by `env-manager gen --local`. Optional so CI resolves from env.
+#include? "LocalSecrets.xcconfig"
+// Release values from env-manager prod, written by `bun run env:ios`.
+#include? "Env.xcconfig"
+
+// Matches DEV_OWNER_TOKEN in server/src/config.ts for local development.
+OWNER_TOKEN[config=Debug] = insecure-local-dev-owner-token

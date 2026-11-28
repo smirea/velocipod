@@ -1,0 +1,696 @@
+import Foundation
+import GRDB
+
+// MARK: - Audiobook (Catalog, written by ingestion script)
+
+struct Audiobook: Stamped {
+    static let table = "audiobooks"
+
+    var id: String
+    var title: String
+    var subtitle: String
+    var authors: [String]
+    var narrators: [String]
+    var series: [String]
+    var genres: [String]
+    var description: String
+    var publisher: String
+    var publishedYear: String
+    var asin: String?
+    var isbn: String?
+    var durationSeconds: Double
+    var audioKey: String
+    var audioSizeBytes: Int64
+    var audioHash: String
+    var sampleRateHz: Int
+    var integratedLufs: Double?
+    var coverKey: String?
+    var pdfKey: String?
+    var chapters: [MediaChapter]
+    var createdAt: Date
+    var updatedAt: Date
+
+    var primaryAuthor: String { authors.first ?? "Unknown Author" }
+    var primarySeries: String? { series.first }
+
+    init(
+        id: String,
+        title: String,
+        subtitle: String = "",
+        authors: [String] = [],
+        narrators: [String] = [],
+        series: [String] = [],
+        genres: [String] = [],
+        description: String = "",
+        publisher: String = "",
+        publishedYear: String = "",
+        asin: String? = nil,
+        isbn: String? = nil,
+        durationSeconds: Double = 0,
+        audioKey: String,
+        audioSizeBytes: Int64 = 0,
+        audioHash: String = "",
+        sampleRateHz: Int = 44100,
+        integratedLufs: Double? = nil,
+        coverKey: String? = nil,
+        pdfKey: String? = nil,
+        chapters: [MediaChapter] = [],
+        createdAt: Date = .now,
+        updatedAt: Date = .now
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.authors = authors
+        self.narrators = narrators
+        self.series = series
+        self.genres = genres
+        self.description = description
+        self.publisher = publisher
+        self.publishedYear = publishedYear
+        self.asin = asin
+        self.isbn = isbn
+        self.durationSeconds = durationSeconds
+        self.audioKey = audioKey
+        self.audioSizeBytes = audioSizeBytes
+        self.audioHash = audioHash
+        self.sampleRateHz = sampleRateHz
+        self.integratedLufs = integratedLufs
+        self.coverKey = coverKey
+        self.pdfKey = pdfKey
+        self.chapters = chapters
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    init(row: Row) throws {
+        id = row["id"]
+        title = row["title"]
+        subtitle = row["subtitle"] ?? ""
+        authors = (try? row.json("authors")) ?? []
+        narrators = (try? row.json("narrators")) ?? []
+        series = (try? row.json("series")) ?? []
+        genres = (try? row.json("genres")) ?? []
+        description = row["description"] ?? ""
+        publisher = row["publisher"] ?? ""
+        publishedYear = row["published_year"] ?? ""
+        asin = row["asin"]
+        isbn = row["isbn"]
+        durationSeconds = row["duration_seconds"] ?? 0
+        audioKey = row["audio_key"]
+        audioSizeBytes = row["audio_size_bytes"] ?? 0
+        audioHash = row["audio_hash"] ?? ""
+        sampleRateHz = row["sample_rate_hz"] ?? 44100
+        integratedLufs = row["integrated_lufs"]
+        coverKey = row["cover_key"]
+        pdfKey = row["pdf_key"]
+        chapters = (try? row.json("chapters")) ?? []
+        createdAt = try row.instant("created_at")
+        updatedAt = try row.instant("updated_at")
+    }
+
+    func encode(to container: inout PersistenceContainer) throws {
+        container["id"] = id
+        container["title"] = title
+        container["subtitle"] = subtitle
+        container["authors"] = try RowJSON.text(authors)
+        container["narrators"] = try RowJSON.text(narrators)
+        container["series"] = try RowJSON.text(series)
+        container["genres"] = try RowJSON.text(genres)
+        container["description"] = description
+        container["publisher"] = publisher
+        container["published_year"] = publishedYear
+        container["asin"] = asin
+        container["isbn"] = isbn
+        container["duration_seconds"] = durationSeconds
+        container["audio_key"] = audioKey
+        container["audio_size_bytes"] = audioSizeBytes
+        container["audio_hash"] = audioHash
+        container["sample_rate_hz"] = sampleRateHz
+        container["integrated_lufs"] = integratedLufs
+        container["cover_key"] = coverKey
+        container["pdf_key"] = pdfKey
+        container["chapters"] = try RowJSON.text(chapters)
+        container["created_at"] = Instant.text(createdAt)
+        container["updated_at"] = Instant.text(updatedAt)
+    }
+
+    static let all = DatabaseQuery<[Audiobook]>([]) { db in
+        try Audiobook.fetchAll(db, sql: "SELECT * FROM audiobooks ORDER BY title COLLATE NOCASE ASC")
+    }
+
+    static func byId(_ id: String) -> DatabaseQuery<Audiobook?> {
+        DatabaseQuery(nil) { db in try Audiobook.fetchOne(db, key: id) }
+    }
+}
+
+// MARK: - Podcast
+
+struct Podcast: Stamped {
+    static let table = "podcasts"
+
+    var id: String
+    var feedUrl: String
+    var title: String
+    var author: String
+    var description: String
+    var artworkUrl: String?
+    var isSubscribed: Bool
+    var overrides: PodcastOverrides
+    var createdAt: Date
+    var updatedAt: Date
+
+    init(
+        id: String = UUID().uuidString.lowercased(),
+        feedUrl: String,
+        title: String,
+        author: String = "",
+        description: String = "",
+        artworkUrl: String? = nil,
+        isSubscribed: Bool = true,
+        overrides: PodcastOverrides = PodcastOverrides(),
+        createdAt: Date = .now,
+        updatedAt: Date = .now
+    ) {
+        self.id = id
+        self.feedUrl = feedUrl
+        self.title = title
+        self.author = author
+        self.description = description
+        self.artworkUrl = artworkUrl
+        self.isSubscribed = isSubscribed
+        self.overrides = overrides
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    init(row: Row) throws {
+        id = row["id"]
+        feedUrl = row["feed_url"]
+        title = row["title"]
+        author = row["author"] ?? ""
+        description = row["description"] ?? ""
+        artworkUrl = row["artwork_url"]
+        isSubscribed = row.flag("is_subscribed")
+        overrides = row.json("overrides", over: PodcastOverrides())
+        createdAt = try row.instant("created_at")
+        updatedAt = try row.instant("updated_at")
+    }
+
+    func encode(to container: inout PersistenceContainer) throws {
+        container["id"] = id
+        container["feed_url"] = feedUrl
+        container["title"] = title
+        container["author"] = author
+        container["description"] = description
+        container["artwork_url"] = artworkUrl
+        container["is_subscribed"] = isSubscribed ? 1 : 0
+        container["overrides"] = try RowJSON.text(overrides)
+        container["created_at"] = Instant.text(createdAt)
+        container["updated_at"] = Instant.text(updatedAt)
+    }
+
+    static let subscribed = DatabaseQuery<[Podcast]>([]) { db in
+        try Podcast.fetchAll(db, sql: "SELECT * FROM podcasts WHERE is_subscribed = 1 ORDER BY title COLLATE NOCASE ASC")
+    }
+
+    static let all = DatabaseQuery<[Podcast]>([]) { db in
+        try Podcast.fetchAll(db, sql: "SELECT * FROM podcasts ORDER BY title COLLATE NOCASE ASC")
+    }
+
+    static func byId(_ id: String) -> DatabaseQuery<Podcast?> {
+        DatabaseQuery(nil) { db in try Podcast.fetchOne(db, key: id) }
+    }
+}
+
+// MARK: - Episode (Catalog, written by server RSS poller)
+
+struct Episode: SyncedRecord {
+    static let table = "episodes"
+
+    var id: String
+    var podcastId: String
+    var guid: String
+    var title: String
+    var summary: String
+    var publishedAt: Date
+    var durationSeconds: Double
+    var audioUrl: String
+    var audioSizeBytes: Int64
+    var artworkUrl: String?
+    var chaptersUrl: String?
+    var transcriptUrl: String?
+    var createdAt: Date
+
+    init(
+        id: String,
+        podcastId: String,
+        guid: String,
+        title: String,
+        summary: String = "",
+        publishedAt: Date = .now,
+        durationSeconds: Double = 0,
+        audioUrl: String,
+        audioSizeBytes: Int64 = 0,
+        artworkUrl: String? = nil,
+        chaptersUrl: String? = nil,
+        transcriptUrl: String? = nil,
+        createdAt: Date = .now
+    ) {
+        self.id = id
+        self.podcastId = podcastId
+        self.guid = guid
+        self.title = title
+        self.summary = summary
+        self.publishedAt = publishedAt
+        self.durationSeconds = durationSeconds
+        self.audioUrl = audioUrl
+        self.audioSizeBytes = audioSizeBytes
+        self.artworkUrl = artworkUrl
+        self.chaptersUrl = chaptersUrl
+        self.transcriptUrl = transcriptUrl
+        self.createdAt = createdAt
+    }
+
+    init(row: Row) throws {
+        id = row["id"]
+        podcastId = row["podcast_id"]
+        guid = row["guid"]
+        title = row["title"]
+        summary = row["summary"] ?? ""
+        publishedAt = try row.instant("published_at")
+        durationSeconds = row["duration_seconds"] ?? 0
+        audioUrl = row["audio_url"]
+        audioSizeBytes = row["audio_size_bytes"] ?? 0
+        artworkUrl = row["artwork_url"]
+        chaptersUrl = row["chapters_url"]
+        transcriptUrl = row["transcript_url"]
+        createdAt = try row.instant("created_at")
+    }
+
+    func encode(to container: inout PersistenceContainer) throws {
+        container["id"] = id
+        container["podcast_id"] = podcastId
+        container["guid"] = guid
+        container["title"] = title
+        container["summary"] = summary
+        container["published_at"] = Instant.text(publishedAt)
+        container["duration_seconds"] = durationSeconds
+        container["audio_url"] = audioUrl
+        container["audio_size_bytes"] = audioSizeBytes
+        container["artwork_url"] = artworkUrl
+        container["chapters_url"] = chaptersUrl
+        container["transcript_url"] = transcriptUrl
+        container["created_at"] = Instant.text(createdAt)
+    }
+
+    static let all = DatabaseQuery<[Episode]>([]) { db in
+        try Episode.fetchAll(db, sql: "SELECT * FROM episodes ORDER BY published_at DESC")
+    }
+
+    static func forPodcast(_ podcastId: String) -> DatabaseQuery<[Episode]> {
+        DatabaseQuery([]) { db in
+            try Episode.fetchAll(db, sql: "SELECT * FROM episodes WHERE podcast_id = ? ORDER BY published_at DESC", arguments: [podcastId])
+        }
+    }
+}
+
+// MARK: - MediaState (User-owned progress, ratings, per-item overrides)
+
+struct MediaState: Stamped {
+    static let table = "media_state"
+
+    var id: String
+    var mediaKind: MediaKind
+    var positionSeconds: Double
+    var isFinished: Bool
+    var finishedAt: Date?
+    var lastHeardAt: Date?
+    var timeListenedSeconds: Double
+    var rating: Int?
+    var isFavorite: Bool
+    var isArchived: Bool
+    var isManuallyAdded: Bool
+    var overrides: MediaOverrides
+    var updatedAt: Date
+
+    var isInProgress: Bool {
+        !isFinished && positionSeconds > 5
+    }
+
+    init(
+        id: String,
+        mediaKind: MediaKind,
+        positionSeconds: Double = 0,
+        isFinished: Bool = false,
+        finishedAt: Date? = nil,
+        lastHeardAt: Date? = nil,
+        timeListenedSeconds: Double = 0,
+        rating: Int? = nil,
+        isFavorite: Bool = false,
+        isArchived: Bool = false,
+        isManuallyAdded: Bool = false,
+        overrides: MediaOverrides = MediaOverrides(),
+        updatedAt: Date = .now
+    ) {
+        self.id = id
+        self.mediaKind = mediaKind
+        self.positionSeconds = positionSeconds
+        self.isFinished = isFinished
+        self.finishedAt = finishedAt
+        self.lastHeardAt = lastHeardAt
+        self.timeListenedSeconds = timeListenedSeconds
+        self.rating = rating
+        self.isFavorite = isFavorite
+        self.isArchived = isArchived
+        self.isManuallyAdded = isManuallyAdded
+        self.overrides = overrides
+        self.updatedAt = updatedAt
+    }
+
+    init(row: Row) throws {
+        id = row["id"]
+        let kindRaw: String = row["media_kind"]
+        guard let kind = MediaKind(rawValue: kindRaw) else {
+            throw RowDecodingError(description: "Invalid media_kind: \(kindRaw)")
+        }
+        mediaKind = kind
+        positionSeconds = row["position_seconds"] ?? 0
+        isFinished = row.flag("is_finished")
+        finishedAt = try row.instant("finished_at", optional: true)
+        lastHeardAt = try row.instant("last_heard_at", optional: true)
+        timeListenedSeconds = row["time_listened_seconds"] ?? 0
+        rating = row["rating"]
+        isFavorite = row.flag("is_favorite")
+        isArchived = row.flag("is_archived")
+        isManuallyAdded = row.flag("is_manually_added")
+        overrides = row.json("overrides", over: MediaOverrides())
+        updatedAt = try row.instant("updated_at")
+    }
+
+    func encode(to container: inout PersistenceContainer) throws {
+        container["id"] = id
+        container["media_kind"] = mediaKind.rawValue
+        container["position_seconds"] = positionSeconds
+        container["is_finished"] = isFinished ? 1 : 0
+        container["finished_at"] = finishedAt.map(Instant.text)
+        container["last_heard_at"] = lastHeardAt.map(Instant.text)
+        container["time_listened_seconds"] = timeListenedSeconds
+        container["rating"] = rating
+        container["is_favorite"] = isFavorite ? 1 : 0
+        container["is_archived"] = isArchived ? 1 : 0
+        container["is_manually_added"] = isManuallyAdded ? 1 : 0
+        container["overrides"] = try RowJSON.text(overrides)
+        container["updated_at"] = Instant.text(updatedAt)
+    }
+
+    static let all = DatabaseQuery<[MediaState]>([]) { db in
+        try MediaState.fetchAll(db, sql: "SELECT * FROM media_state")
+    }
+
+    static func byId(_ id: String) -> DatabaseQuery<MediaState?> {
+        DatabaseQuery(nil) { db in try MediaState.fetchOne(db, key: id) }
+    }
+}
+
+// MARK: - Playlist
+
+struct Playlist: Stamped {
+    static let table = "playlists"
+    static let queueID = "queue"
+
+    var id: String
+    var name: String
+    var kind: PlaylistKind
+    var color: String
+    var icon: String
+    var sortOrder: PlaylistSortOrder
+    var position: Int
+    var rules: PlaylistRules
+    var itemIds: [String]
+    var createdAt: Date
+    var updatedAt: Date
+
+    init(
+        id: String = UUID().uuidString.lowercased(),
+        name: String,
+        kind: PlaylistKind = .smart,
+        color: String = "orange",
+        icon: String = "list.bullet",
+        sortOrder: PlaylistSortOrder = .newest,
+        position: Int = 0,
+        rules: PlaylistRules = PlaylistRules(),
+        itemIds: [String] = [],
+        createdAt: Date = .now,
+        updatedAt: Date = .now
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.color = color
+        self.icon = icon
+        self.sortOrder = sortOrder
+        self.position = position
+        self.rules = rules
+        self.itemIds = itemIds
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    init(row: Row) throws {
+        id = row["id"]
+        name = row["name"]
+        kind = PlaylistKind(rawValue: row["kind"] ?? "smart") ?? .smart
+        color = row["color"] ?? "orange"
+        icon = row["icon"] ?? "list.bullet"
+        sortOrder = PlaylistSortOrder(rawValue: row["sort_order"] ?? "newest") ?? .newest
+        position = row["position"] ?? 0
+        rules = row.json("rules", over: PlaylistRules())
+        itemIds = (try? row.json("item_ids")) ?? []
+        createdAt = try row.instant("created_at")
+        updatedAt = try row.instant("updated_at")
+    }
+
+    func encode(to container: inout PersistenceContainer) throws {
+        container["id"] = id
+        container["name"] = name
+        container["kind"] = kind.rawValue
+        container["color"] = color
+        container["icon"] = icon
+        container["sort_order"] = sortOrder.rawValue
+        container["position"] = position
+        container["rules"] = try RowJSON.text(rules)
+        container["item_ids"] = try RowJSON.text(itemIds)
+        container["created_at"] = Instant.text(createdAt)
+        container["updated_at"] = Instant.text(updatedAt)
+    }
+
+    static let all = DatabaseQuery<[Playlist]>([]) { db in
+        try Playlist.fetchAll(db, sql: "SELECT * FROM playlists ORDER BY position ASC, name COLLATE NOCASE ASC")
+    }
+
+    static let queue = DatabaseQuery<Playlist?>(nil) { db in
+        try Playlist.fetchOne(db, key: Playlist.queueID)
+    }
+}
+
+// MARK: - Bookmark
+
+struct Bookmark: Stamped {
+    static let table = "bookmarks"
+
+    var id: String
+    var mediaKind: MediaKind
+    var mediaId: String
+    var positionSeconds: Double
+    var endPositionSeconds: Double?
+    var title: String
+    var note: String
+    var createdAt: Date
+    var updatedAt: Date
+
+    init(
+        id: String = UUID().uuidString.lowercased(),
+        mediaKind: MediaKind,
+        mediaId: String,
+        positionSeconds: Double,
+        endPositionSeconds: Double? = nil,
+        title: String = "",
+        note: String = "",
+        createdAt: Date = .now,
+        updatedAt: Date = .now
+    ) {
+        self.id = id
+        self.mediaKind = mediaKind
+        self.mediaId = mediaId
+        self.positionSeconds = positionSeconds
+        self.endPositionSeconds = endPositionSeconds
+        self.title = title
+        self.note = note
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    init(row: Row) throws {
+        id = row["id"]
+        let kindRaw: String = row["media_kind"]
+        mediaKind = MediaKind(rawValue: kindRaw) ?? .audiobook
+        mediaId = row["media_id"]
+        positionSeconds = row["position_seconds"] ?? 0
+        endPositionSeconds = row["end_position_seconds"]
+        title = row["title"] ?? ""
+        note = row["note"] ?? ""
+        createdAt = try row.instant("created_at")
+        updatedAt = try row.instant("updated_at")
+    }
+
+    func encode(to container: inout PersistenceContainer) throws {
+        container["id"] = id
+        container["media_kind"] = mediaKind.rawValue
+        container["media_id"] = mediaId
+        container["position_seconds"] = positionSeconds
+        container["end_position_seconds"] = endPositionSeconds
+        container["title"] = title
+        container["note"] = note
+        container["created_at"] = Instant.text(createdAt)
+        container["updated_at"] = Instant.text(updatedAt)
+    }
+
+    static let all = DatabaseQuery<[Bookmark]>([]) { db in
+        try Bookmark.fetchAll(db, sql: "SELECT * FROM bookmarks ORDER BY created_at DESC")
+    }
+
+    static func forMedia(_ mediaId: String) -> DatabaseQuery<[Bookmark]> {
+        DatabaseQuery([]) { db in
+            try Bookmark.fetchAll(db, sql: "SELECT * FROM bookmarks WHERE media_id = ? ORDER BY position_seconds ASC", arguments: [mediaId])
+        }
+    }
+}
+
+// MARK: - AppSettings (Singleton synced row)
+
+struct PlaybackSettings: Codable, Hashable, Sendable {
+    var podcastSpeed: Double = 1.5
+    var podcastSmartSpeed: SmartSpeedAnalyzer.Strength = .normal
+    var podcastVoiceBoost: Bool = true
+    var audiobookSpeed: Double = 1.25
+    var audiobookSmartSpeed: SmartSpeedAnalyzer.Strength = .off
+    var audiobookVoiceBoost: Bool = true
+    var skipBackSeconds: Int = 15
+    var skipForwardSeconds: Int = 30
+    var smartResumeSeconds: Double = 2.0
+    var lockScreenChapterScrubbing: Bool = true
+    var continuousPlayback: Bool = true
+}
+
+struct StorageSettings: Codable, Hashable, Sendable {
+    /// `nil` = Unlimited (default: store everything, subject to `freeSpaceFloorBytes`).
+    var budgetBytes: Int64?
+    /// Always preserve at least 2 GB free on device even when budget is Unlimited.
+    var freeSpaceFloorBytes: Int64 = 2 * 1024 * 1024 * 1024
+    /// Global cellular download toggle (off = Wi-Fi only; per-podcast/per-book can override).
+    var allowCellularDownloads: Bool = false
+    /// Err on the side of downloading offline whenever playback starts on Wi-Fi.
+    var downloadOnPlayWifi: Bool = true
+    /// Also auto-download on play when cellular is allowed.
+    var downloadOnPlayCellular: Bool = false
+}
+
+struct PodcastGlobalSettings: Codable, Hashable, Sendable {
+    var autoDownloadNewEpisodes: Bool = true
+    var defaultKeepLimit: EpisodeKeepLimit = .three
+    var defaultAutoDelete: AutoDeletePolicy = .after24Hours
+}
+
+struct ListeningStats: Codable, Hashable, Sendable {
+    var smartSpeedSavedSeconds: Double = 0
+    var speedSavedSeconds: Double = 0
+    var skipSavedSeconds: Double = 0
+}
+
+struct AppSettings: SyncedRecord {
+    static let table = "settings"
+    static let rowID = "settings"
+
+    var id: String = AppSettings.rowID
+    var playback: PlaybackSettings = PlaybackSettings()
+    var storage: StorageSettings = StorageSettings()
+    var podcasts: PodcastGlobalSettings = PodcastGlobalSettings()
+    var stats: ListeningStats = ListeningStats()
+    var updatedAt: Date = .now
+
+    init(
+        playback: PlaybackSettings = PlaybackSettings(),
+        storage: StorageSettings = StorageSettings(),
+        podcasts: PodcastGlobalSettings = PodcastGlobalSettings(),
+        stats: ListeningStats = ListeningStats(),
+        updatedAt: Date = .now
+    ) {
+        self.id = AppSettings.rowID
+        self.playback = playback
+        self.storage = storage
+        self.podcasts = podcasts
+        self.stats = stats
+        self.updatedAt = updatedAt
+    }
+
+    init(row: Row) throws {
+        id = row["id"]
+        playback = row.json("playback", over: PlaybackSettings())
+        storage = row.json("storage", over: StorageSettings())
+        podcasts = row.json("podcasts", over: PodcastGlobalSettings())
+        stats = row.json("stats", over: ListeningStats())
+        updatedAt = (try? row.instant("updated_at", optional: true)) ?? .now
+    }
+
+    func encode(to container: inout PersistenceContainer) throws {
+        container["id"] = id
+        container["playback"] = try RowJSON.text(playback)
+        container["storage"] = try RowJSON.text(storage)
+        container["podcasts"] = try RowJSON.text(podcasts)
+        container["stats"] = try RowJSON.text(stats)
+        container["updated_at"] = Instant.text(updatedAt)
+    }
+
+    static let current = DatabaseQuery<AppSettings>(AppSettings()) { db in
+        (try AppSettings.fetchOne(db, key: AppSettings.rowID)) ?? AppSettings()
+    }
+
+    func effectiveConfig(for audiobook: Audiobook, state: MediaState?) -> EffectivePlaybackConfig {
+        EffectivePlaybackConfig(
+            speed: state?.overrides.speed ?? playback.audiobookSpeed,
+            smartSpeed: state?.overrides.smartSpeed ?? playback.audiobookSmartSpeed,
+            voiceBoost: state?.overrides.voiceBoost ?? playback.audiobookVoiceBoost,
+            introSkipSeconds: 0,
+            outroSkipSeconds: 0
+        )
+    }
+
+    func effectiveConfig(for podcast: Podcast?, state: MediaState?) -> EffectivePlaybackConfig {
+        EffectivePlaybackConfig(
+            speed: state?.overrides.speed ?? podcast?.overrides.speed ?? playback.podcastSpeed,
+            smartSpeed: state?.overrides.smartSpeed ?? podcast?.overrides.smartSpeed ?? playback.podcastSmartSpeed,
+            voiceBoost: state?.overrides.voiceBoost ?? podcast?.overrides.voiceBoost ?? playback.podcastVoiceBoost,
+            introSkipSeconds: podcast?.overrides.introSkipSeconds ?? 0,
+            outroSkipSeconds: podcast?.overrides.outroSkipSeconds ?? 0
+        )
+    }
+
+    func allowsCellular(override policy: CellularPolicy) -> Bool {
+        switch policy {
+        case .inherit: storage.allowCellularDownloads
+        case .allow: true
+        case .wifiOnly: false
+        }
+    }
+
+    func allowsCellular(podcast: Podcast?, state: MediaState?) -> Bool {
+        if let state, state.overrides.cellularOverride != .inherit {
+            return allowsCellular(override: state.overrides.cellularOverride)
+        }
+        if let podcast, podcast.overrides.cellularOverride != .inherit {
+            return allowsCellular(override: podcast.overrides.cellularOverride)
+        }
+        return storage.allowCellularDownloads
+    }
+}

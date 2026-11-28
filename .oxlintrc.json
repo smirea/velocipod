@@ -1,0 +1,26 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc"],
+  "categories": {
+    "correctness": "error"
+  },
+  "env": {
+    "builtin": true
+  },
+  "ignorePatterns": [
+    "node_modules",
+    "dist",
+    "build",
+    "out",
+    "generated",
+    "**/generated",
+    "**/*.generated.ts",
+    "**/*.gen.ts",
+    "server/src/env.ts",
+    "scripts/env.ts",
+    "worker-configuration.d.ts",
+    "**/worker-configuration.d.ts",
+    "app-ios/DerivedData",
+    "app-ios/.build"
+  ]
+}

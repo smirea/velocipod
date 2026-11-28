@@ -1,7 +1,42 @@
-.build
-.swiftpm
-DerivedData
-xcuserdata/
-Config/LocalSecrets.xcconfig
+node_modules
 
+# output
+out
+dist
+server/dist
+*.tgz
+
+# dotenv environment variable files
+.env.development.local
+.env.test.local
+.env.production.local
+.env.local
+
+# per-worktree ports written by agent-t3-worktree setup
+.env.override
+
+# caches
+.eslintcache
+.cache
+*.tsbuildinfo
+
+# wrangler
+.wrangler
+.dev.vars
+
+# the Bun server's SQLite file and local media bucket, one per checkout
+.data
+
+# Xcode / SwiftPM
+app-ios/.build
+app-ios/.swiftpm
+app-ios/DerivedData
+app-ios/Config/LocalSecrets.xcconfig
+app-ios/Config/Env.xcconfig
+app-ios/Package.resolved
+app-ios/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+xcuserdata/
+
+# other
 .DS_Store
+snapshot-fallback.png
