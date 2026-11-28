@@ -13,7 +13,7 @@ import { mediaRoute } from "./media";
 import { handlePodcasts } from "./podcasts/service";
 import { createSpaceApi } from "./space-api";
 
-const ALARM_INTERVAL_MS = 30 * 60_000;
+const ALARM_INTERVAL_MS = 10 * 60_000;
 const LAST_BACKUP_DAY_KEY = "velocipod:lastBackupDay";
 
 type Env = Settings & {
@@ -58,23 +58,33 @@ class OwnerSpace extends SpaceObject<Env> {
   }
 
   /**
-   * Runs every 30 minutes via Durable Object Alarm (consumes 0 Workers Cron Trigger slots):
+   * Runs every 10 minutes via Durable Object Alarm (consumes 0 Workers Cron Trigger slots):
    * 1. Performs the daily SQLite JSON dump to `BACKUPS` once per UTC day.
-   * 2. Polls the stalest batch of subscribed podcast feeds when the podcast handler is wired.
+   * 2. Polls the stalest batch of 8 subscribed podcast feeds (~48 feeds/hour).
+   * Each task runs in its own try/catch so a transient failure in one never blocks the other.
    */
   async alarm(): Promise<void> {
     try {
-      const now = new Date();
-      const today = now.toISOString().slice(0, 10);
-      const lastBackupDay = await this.ctx.storage.get<string>(LAST_BACKUP_DAY_KEY);
-      if (lastBackupDay !== today) {
-        const key = await backup(this.space.dump(), this.env.BACKUPS, now);
-        await this.ctx.storage.put(LAST_BACKUP_DAY_KEY, today);
-        console.log(`Backed up space to ${key}`);
+      try {
+        const now = new Date();
+        const today = now.toISOString().slice(0, 10);
+        const lastBackupDay = await this.ctx.storage.get<string>(LAST_BACKUP_DAY_KEY);
+        if (lastBackupDay !== today) {
+          const key = await backup(this.space.dump(), this.env.BACKUPS, now);
+          await this.ctx.storage.put(LAST_BACKUP_DAY_KEY, today);
+          console.log(`Backed up space to ${key}`);
+        }
+      } catch (err) {
+        console.error("Daily backup alarm failed:", err);
       }
-      const res = await this.spaceApi(new Request("https://space/api/podcasts/poll-cron", { method: "POST" }));
-      if (res.status !== 501 && !res.ok) {
-        console.error(`Podcast poll alarm answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
+
+      try {
+        const res = await this.spaceApi(new Request("https://space/api/podcasts/poll-cron", { method: "POST" }));
+        if (res.status !== 501 && !res.ok) {
+          console.error(`Podcast poll alarm answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
+        }
+      } catch (err) {
+        console.error("Podcast poll alarm failed:", err);
       }
     } finally {
       await this.ctx.storage.setAlarm(Date.now() + ALARM_INTERVAL_MS);

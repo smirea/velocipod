@@ -77,15 +77,9 @@ const initialized = new WeakSet<object>();
 function ensurePodcastTables(db: Db) {
   if (initialized.has(db.driver)) return;
   db.driver.exec(`
-    CREATE TABLE IF NOT EXISTS _podcast_seeds (
-      podcast_id TEXT NOT NULL,
-      enclosure_url TEXT NOT NULL,
-      title TEXT NOT NULL DEFAULT '',
-      published_at TEXT,
-      played INTEGER NOT NULL DEFAULT 0,
-      progress_seconds REAL NOT NULL DEFAULT 0,
-      user_updated_at TEXT,
-      PRIMARY KEY (podcast_id, enclosure_url)
+    CREATE TABLE IF NOT EXISTS _podcast_seed_blobs (
+      podcast_id TEXT PRIMARY KEY,
+      seeds_json TEXT NOT NULL
     )
   `);
   db.driver.exec(`
@@ -182,16 +176,13 @@ function neverPolledCount(db: Db): number {
 }
 
 function seedsFor(db: Db, podcastId: string): EpisodeSeed[] {
-  return db.driver
-    .exec("SELECT * FROM _podcast_seeds WHERE podcast_id = ?", [podcastId])
-    .map((row) => ({
-      enclosureUrl: String(row.enclosure_url),
-      title: String(row.title ?? ""),
-      publishedAt: row.published_at === null ? null : String(row.published_at),
-      played: Number(row.played) === 1,
-      progressSeconds: Number(row.progress_seconds ?? 0),
-      userUpdatedAt: row.user_updated_at === null ? null : String(row.user_updated_at),
-    }));
+  const row = db.driver.exec("SELECT seeds_json FROM _podcast_seed_blobs WHERE podcast_id = ?", [podcastId])[0];
+  if (!row || typeof row.seeds_json !== "string") return [];
+  try {
+    return JSON.parse(row.seeds_json) as EpisodeSeed[];
+  } catch {
+    return [];
+  }
 }
 
 function describe(error: unknown): string {
@@ -260,7 +251,7 @@ export function createPodcastHandler(deps: PodcastDeps = {}) {
         podcast.id,
       ]);
     }
-    if (seeds.length) db.driver.exec("DELETE FROM _podcast_seeds WHERE podcast_id = ?", [podcast.id]);
+    if (seeds.length) db.driver.exec("DELETE FROM _podcast_seed_blobs WHERE podcast_id = ?", [podcast.id]);
     return { head, added: upsert.added };
   }
 
@@ -271,7 +262,9 @@ export function createPodcastHandler(deps: PodcastDeps = {}) {
     try {
       const response = await fetchFeed(podcast.feedUrl, hasSeeds ? undefined : poll);
       if (response.status === 304) {
-        recordPoll(db, podcast.id, clock().toISOString(), {});
+        if (db.get("podcasts", podcast.id)) {
+          recordPoll(db, podcast.id, clock().toISOString(), {});
+        }
         return { ...base, status: "not-modified", added: 0 };
       }
       const known = new Set(db.all("episodes", "podcast_id = ?", [podcast.id]).map((row) => row.guid));
@@ -279,7 +272,11 @@ export function createPodcastHandler(deps: PodcastDeps = {}) {
         maxItems: hasSeeds ? ARCHIVE_LIMIT : LATEST_EPISODES,
         isKnownGuid: hasSeeds ? undefined : (guid) => known.has(guid),
       });
-      const { head, added } = await applyFeed(db, db.get("podcasts", podcast.id) ?? podcast, feed);
+      const current = db.get("podcasts", podcast.id);
+      if (!current) {
+        return { ...base, status: "not-modified", added: 0 };
+      }
+      const { head, added } = await applyFeed(db, current, feed);
       recordPoll(db, podcast.id, clock().toISOString(), {
         etag: response.headers.get("etag"),
         lastModified: response.headers.get("last-modified"),
@@ -390,7 +387,7 @@ export function createPodcastHandler(deps: PodcastDeps = {}) {
     }
     const head = db.commit(...changes);
     db.driver.exec("DELETE FROM _podcast_polls WHERE podcast_id = ?", [id]);
-    db.driver.exec("DELETE FROM _podcast_seeds WHERE podcast_id = ?", [id]);
+    db.driver.exec("DELETE FROM _podcast_seed_blobs WHERE podcast_id = ?", [id]);
     db.driver.exec("DELETE FROM _podcast_feed_aliases WHERE podcast_id = ?", [id]);
     if (head > before) publish(head);
     return { ok: true, purged: true, head };
@@ -567,23 +564,11 @@ export function createPodcastHandler(deps: PodcastDeps = {}) {
 
     db.commit(...changes);
     for (const [podcastId, seeds] of seedsByPodcast) {
-      if (getPoll(db, podcastId)?.last_polled_at) continue;
-      for (const seed of seeds) {
-        db.driver.exec(
-          `INSERT OR REPLACE INTO _podcast_seeds
-             (podcast_id, enclosure_url, title, published_at, played, progress_seconds, user_updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [
-            podcastId,
-            seed.enclosureUrl,
-            seed.title,
-            seed.publishedAt,
-            seed.played ? 1 : 0,
-            seed.progressSeconds,
-            seed.userUpdatedAt,
-          ],
-        );
-      }
+      if (getPoll(db, podcastId)?.last_polled_at || !seeds.length) continue;
+      db.driver.exec(
+        "INSERT OR REPLACE INTO _podcast_seed_blobs (podcast_id, seeds_json) VALUES (?, ?)",
+        [podcastId, JSON.stringify(seeds)],
+      );
     }
 
     const poll = await pollMany(db, stalestPodcastIds(db, POLL_BATCH), () => {});

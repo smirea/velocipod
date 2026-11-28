@@ -72,9 +72,70 @@ export type SpaceApiDeps = {
   podcasts?: (request: Request, db: ReturnType<typeof openDb>, publish: (head: number) => void) => Promise<Response>;
 };
 
+/** Seeds singleton defaults once on the server so fresh installs never clobber a synced Queue or settings. */
+function ensureDefaultRows(db: ReturnType<typeof openDb>) {
+  const now = new Date().toISOString();
+  const changes: Parameters<typeof db.commit> = [];
+  if (!db.get("playlists", "queue")) {
+    changes.push(
+      db.put("playlists", {
+        id: "queue",
+        name: "Queue",
+        kind: "queue",
+        color: "orange",
+        icon: "text.line.first.and.arrowtriangle.forward",
+        sortOrder: "manual",
+        position: 0,
+        rules: {},
+        itemIds: [],
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+  }
+  if (!db.get("playlists", "smart-recent")) {
+    changes.push(
+      db.put("playlists", {
+        id: "smart-recent",
+        name: "Recent Episodes",
+        kind: "smart",
+        color: "blue",
+        icon: "clock",
+        sortOrder: "newest",
+        position: 1,
+        rules: {
+          includedPodcastIds: [],
+          excludedPodcastIds: [],
+          priorityPodcastIds: [],
+          includeAudiobooks: false,
+          downloadedOnly: false,
+          unplayedOnly: true,
+        },
+        itemIds: [],
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+  }
+  if (!db.get("settings", "settings")) {
+    changes.push(
+      db.put("settings", {
+        id: "settings",
+        playback: {},
+        storage: {},
+        podcasts: {},
+        stats: {},
+        updatedAt: now,
+      }),
+    );
+  }
+  if (changes.length) db.commit(...changes);
+}
+
 export function createSpaceApi({ space, driver, publish, podcasts }: SpaceApiDeps) {
   ensureServerTables(driver);
   const db = openDb(space, driver);
+  ensureDefaultRows(db);
 
   return async function handleSpaceApi(request: Request): Promise<Response> {
     const url = new URL(request.url);

@@ -23,7 +23,7 @@ export function stableJson(value: unknown): string {
   );
 }
 
-/** Ensures server-only internal tables exist outside the synced schema (never replicated to devices). */
+/** Ensures server-only internal tables and query indexes exist outside the synced schema. */
 export function ensureServerTables(driver: SqlDriver) {
   driver.exec(`
     CREATE TABLE IF NOT EXISTS _podcast_polls (
@@ -35,6 +35,8 @@ export function ensureServerTables(driver: SqlDriver) {
       consecutive_errors INTEGER NOT NULL DEFAULT 0
     )
   `);
+  driver.exec("CREATE INDEX IF NOT EXISTS idx_episodes_podcast_id ON episodes(podcast_id)");
+  driver.exec("CREATE INDEX IF NOT EXISTS idx_media_state_kind ON media_state(media_kind)");
 }
 
 export function openDb(space: Space, driver: SqlDriver) {

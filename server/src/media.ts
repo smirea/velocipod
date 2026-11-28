@@ -47,33 +47,50 @@ export async function mediaRoute(request: Request, bucket: R2Bucket): Promise<Re
     return errorResponse(405, "Media is read-only over HTTP (GET/HEAD)");
   }
   const url = new URL(request.url);
-  const rawKey = decodeURIComponent(url.pathname.slice(MEDIA_PREFIX.length)).replace(/^\/+/, "");
+  let decodedPath: string;
+  try {
+    decodedPath = decodeURIComponent(url.pathname.slice(MEDIA_PREFIX.length));
+  } catch {
+    return errorResponse(400, "Invalid media key");
+  }
+  const rawKey = decodedPath.replace(/^\/+/, "");
   if (!rawKey || rawKey.includes("..") || rawKey.includes("\0")) {
     return errorResponse(400, "Invalid media key");
   }
 
-  const headObj = await bucket.head(rawKey);
-  if (!headObj) return errorResponse(404, "Media not found");
-
-  const contentType = headObj.httpMetadata?.contentType ?? guessContentType(rawKey);
-  const baseHeaders = new Headers({
-    "Content-Type": contentType,
-    "Accept-Ranges": "bytes",
-    "Cache-Control": CACHE,
-    ETag: headObj.httpEtag,
-    "X-Content-Type-Options": "nosniff",
-  });
+  const makeHeaders = (obj: R2Object) =>
+    new Headers({
+      "Content-Type": obj.httpMetadata?.contentType ?? guessContentType(rawKey),
+      "Accept-Ranges": "bytes",
+      "Cache-Control": CACHE,
+      ETag: obj.httpEtag,
+      "X-Content-Type-Options": "nosniff",
+    });
 
   if (request.method === "HEAD") {
-    baseHeaders.set("Content-Length", String(headObj.size));
-    return new Response(null, { status: 200, headers: baseHeaders });
+    const headObj = await bucket.head(rawKey);
+    if (!headObj) return errorResponse(404, "Media not found");
+    const headers = makeHeaders(headObj);
+    headers.set("Content-Length", String(headObj.size));
+    return new Response(null, { status: 200, headers });
   }
 
   const rangeHeader = request.headers.get("range");
-  const ifNoneMatch = request.headers.get("if-none-match");
-  if (!rangeHeader && ifNoneMatch && ifNoneMatch === headObj.httpEtag) {
-    return new Response(null, { status: 304, headers: baseHeaders });
+  if (!rangeHeader) {
+    const object = await bucket.get(rawKey, { onlyIf: request.headers });
+    if (!object) return errorResponse(404, "Media not found");
+    const headers = makeHeaders(object);
+    if (!("body" in object)) {
+      return new Response(null, { status: 304, headers });
+    }
+    headers.set("Content-Length", String(object.size));
+    return new Response(object.body as unknown as ReadableStream, { status: 200, headers });
   }
+
+  // Validate syntax before hitting R2 so malformed ranges cost 0 reads (416 still needs total size).
+  const headObj = await bucket.head(rawKey);
+  if (!headObj) return errorResponse(404, "Media not found");
+  const baseHeaders = makeHeaders(headObj);
 
   const parsedRange = parseRangeHeader(rangeHeader, headObj.size);
   if (parsedRange === "invalid") {

@@ -100,7 +100,8 @@ export async function readFeed(
   const seen = new Set<string>();
   let stoppedBy: ParsedFeed["stoppedBy"] = null;
   let order: "newestFirst" | "oldestFirst" | null = null;
-  let held: FeedItem | null = null;
+  const held: FeedItem[] = [];
+  let pinnedFirstGuid: string | null = null;
   let scanFrom = 0;
 
   // Oldest-first feeds (serials) cannot stop early: keep a sliding window of the last `maxItems`.
@@ -111,11 +112,53 @@ export async function readFeed(
       return;
     }
     if (isKnownGuid?.(item.guid)) {
+      // A pinned old trailer at index 0 should not halt ingestion of newer episodes right below it.
+      if (item.guid === pinnedFirstGuid) return;
       stoppedBy = "knownGuid";
       return;
     }
     items.push(item);
     if (items.length >= maxItems) stoppedBy = "maxItems";
+  };
+
+  /**
+   * Decides feed ordering across a small buffer rather than only items[0] vs items[1], so serials
+   * with equal launch dates and newest-first feeds with a pinned older trailer at index 0 resolve cleanly.
+   */
+  const tryResolveOrder = (force: boolean) => {
+    if (order) return;
+    const dated = held.filter((it) => it.publishedAt !== null);
+    let ascending = 0;
+    let descending = 0;
+    for (let i = 1; i < dated.length; i += 1) {
+      const prev = dated[i - 1]!.publishedAt!;
+      const curr = dated[i]!.publishedAt!;
+      if (curr > prev) ascending += 1;
+      else if (curr < prev) descending += 1;
+    }
+
+    // Immediate newest-first when the first two dated items strictly descend and we have no ambiguity.
+    if (descending >= 1 && ascending === 0 && held.length >= 2) {
+      order = "newestFirst";
+    } else if (ascending >= 2 && descending === 0) {
+      order = "oldestFirst";
+    } else if (ascending === 1 && descending >= 1) {
+      // One upward jump (e.g. pinned old trailer at index 0) followed by descending episodes -> newestFirst.
+      order = "newestFirst";
+      if (held.length >= 2 && held[0]!.publishedAt && held[1]!.publishedAt && held[0]!.publishedAt < held[1]!.publishedAt) {
+        pinnedFirstGuid = held[0]!.guid;
+      }
+    } else if (force || held.length >= 6) {
+      order = ascending > descending ? "oldestFirst" : "newestFirst";
+    } else {
+      return;
+    }
+
+    for (const queued of held) {
+      if (stoppedBy) break;
+      accept(queued);
+    }
+    held.length = 0;
   };
 
   while (!stoppedBy) {
@@ -145,16 +188,12 @@ export async function readFeed(
     seen.add(item.guid);
     if (order) {
       accept(item);
-    } else if (!held) {
-      held = item;
     } else {
-      order = held.publishedAt && item.publishedAt && item.publishedAt > held.publishedAt ? "oldestFirst" : "newestFirst";
-      accept(held);
-      if (!stoppedBy) accept(item);
-      held = null;
+      held.push(item);
+      tryResolveOrder(false);
     }
   }
-  if (held && !stoppedBy) accept(held);
+  if (!order && held.length) tryResolveOrder(true);
   if (order === "oldestFirst") items.reverse();
 
   if (!done) await reader.cancel().catch(() => {});
@@ -377,12 +416,29 @@ function textOf(inner: string): string {
   return out;
 }
 
+const HTML_TAG = /<\/?[a-zA-Z!][a-zA-Z0-9:-]*(?:\s+[^<>]*)?\/?>/g;
+
 function plain(inner: string | undefined): string {
   if (!inner) return "";
-  return textOf(inner)
-    .replace(/<[^>]*>/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  // Strip raw HTML tags before decoding entities so escaped brackets like `&lt;y&gt;` survive intact.
+  let out = "";
+  let index = 0;
+  while (index < inner.length) {
+    const start = inner.indexOf("<![CDATA[", index);
+    if (start < 0) {
+      out += decodeEntities(inner.slice(index).replace(HTML_TAG, " "));
+      break;
+    }
+    out += decodeEntities(inner.slice(index, start).replace(HTML_TAG, " "));
+    const end = inner.indexOf("]]>", start + 9);
+    if (end < 0) {
+      out += inner.slice(start + 9).replace(HTML_TAG, " ");
+      break;
+    }
+    out += inner.slice(start + 9, end).replace(HTML_TAG, " ");
+    index = end + 3;
+  }
+  return out.replace(/\s+/g, " ").trim();
 }
 
 const encoder = new TextEncoder();

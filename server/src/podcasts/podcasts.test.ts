@@ -124,6 +124,34 @@ describe("streaming RSS reader", () => {
     const feed = await readFeed(chunked(rss(ascending), 512).stream, { maxItems: 3, isKnownGuid: () => true });
     expect(feed.items.map((i) => i.guid)).toEqual(["ep-40", "ep-39", "ep-38"]);
   });
+
+  test("equal launch dates in an oldest-first serial and pinned old items at the top still ingest new episodes", async () => {
+    const serial = [
+      { guid: "s-1", title: "Part 1", day: 1 },
+      { guid: "s-2", title: "Part 2", day: 1 },
+      { guid: "s-3", title: "Part 3", day: 2 },
+      { guid: "s-4", title: "Part 4", day: 3 },
+      { guid: "s-5", title: "Part 5", day: 4 },
+    ];
+    const serialFeed = await readFeed(chunked(rss(serial), 512).stream, {
+      maxItems: 2,
+      isKnownGuid: (g) => g === "s-1",
+    });
+    expect(serialFeed.items.map((i) => i.guid)).toEqual(["s-5", "s-4"]);
+
+    const pinnedTop = [
+      { guid: "trailer", title: "Trailer", day: 1 },
+      { guid: "ep-10", title: "x &lt; y and y &gt; z", day: 10 },
+      { guid: "ep-9", title: "Episode 9", day: 9 },
+      { guid: "ep-8", title: "Episode 8", day: 8 },
+    ];
+    const pinnedFeed = await readFeed(
+      chunked(rss(pinnedTop).replace("<![CDATA[x &lt; y and y &gt; z]]>", "x &lt; y and y &gt; z"), 512).stream,
+      { maxItems: 25, isKnownGuid: (g) => g === "trailer" || g === "ep-8" },
+    );
+    expect(pinnedFeed.items.map((i) => i.guid)).toEqual(["ep-10", "ep-9"]);
+    expect(pinnedFeed.items[0]!.title).toBe("x < y and y > z");
+  });
 });
 
 describe("podcast ingestion", () => {
@@ -279,7 +307,7 @@ describe("podcast ingestion", () => {
     expect(again.body.seededPlaylists).toBe(0);
     expect(db.get("media_state", id("ep-2"))?.positionSeconds).toBe(999);
 
-    const playlist = db.all("playlists")[0]!;
+    const playlist = db.all("playlists").find((p) => p.name === "Morning")!;
     expect(playlist).toMatchObject({ name: "Morning", sortOrder: "oldest" });
     expect((playlist.rules as { includedPodcastIds: string[] }).includedPodcastIds).toEqual([db.all("podcasts")[0]!.id]);
   });
