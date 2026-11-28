@@ -122,7 +122,7 @@ struct StorageManagerView: View {
     }
 
     private var budgetCard: some View {
-        StorageCard(title: "Budget", footer: "Unlimited stores everything you play or queue, but always leaves \(Self.gigabytes(settings.storage.freeSpaceFloorBytes)) free on the device. When over budget, finished items go first, then unstarted ones, and kept-offline items never.") {
+        StorageCard(title: "Budget", footer: "Podcasts auto-download per show rules; audiobooks download only when you play, download, or keep them offline. Unlimited always leaves \(Self.gigabytes(settings.storage.freeSpaceFloorBytes)) free on the device. When over budget, finished items go first, then unstarted ones, and kept-offline items never.") {
             LabeledContent("Storage Budget") {
                 Picker("Storage Budget", selection: Binding(
                     get: { settings.storage.budgetBytes },

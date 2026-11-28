@@ -301,6 +301,10 @@ enum StoragePlanner {
                 reason = .active
             } else if let local, local.state == .queued || local.state == .failed || local.isPinned {
                 reason = .requested
+            } else if item.kind == .audiobook {
+                // Audiobooks are multi-GB and never auto-download in the background; they download only on explicit
+                // user action (Play, Download, or Keep Offline).
+                continue
             } else if r.isFinished {
                 continue
             } else if r.isEngaged {

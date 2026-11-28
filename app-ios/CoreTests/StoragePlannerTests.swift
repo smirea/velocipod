@@ -57,9 +57,11 @@ private func apply(_ plan: StoragePlan, to input: StoragePlannerInput) -> Storag
 struct StoragePlannerTests {
     @Test("Unlimited budget still never downloads past the 2 GB free-space floor")
     func unlimitedRespectsFreeSpaceFloor() {
-        let books = ["q0", "q1", "q2"].map { book($0, bytes: 600 * MB) }
+        let show = Podcast(id: "p", feedUrl: "https://p", title: "P")
+        let eps = ["q0", "q1", "q2"].map { episode($0, podcast: "p", bytes: 600 * MB) }
         let input = StoragePlannerInput(
-            audiobooks: books,
+            podcasts: [show],
+            episodes: eps,
             queueItemIds: ["q0", "q1", "q2"],
             availableDiskBytes: 3 * GB,
             onWiFi: true
@@ -70,6 +72,48 @@ struct StoragePlannerTests {
         #expect(plan.effectiveBudgetBytes == 1 * GB)
         #expect(plan.toDownload.map(\.mediaId) == ["q0"])
         #expect(plan.toEvict.isEmpty)
+    }
+
+    @Test("Audiobooks never auto-download from library, progress, or queue; only podcasts auto-download")
+    func onlyPodcastsAutoDownload() {
+        let show = Podcast(id: "p", feedUrl: "https://p", title: "P", createdAt: epoch.addingTimeInterval(-10 * 86400))
+        let input = StoragePlannerInput(
+            audiobooks: [
+                book("bookUnstarted", bytes: 200 * MB),
+                book("bookInProgress", bytes: 200 * MB),
+                book("bookQueued", bytes: 200 * MB),
+                book("bookRequested", bytes: 200 * MB),
+                book("bookPinned", bytes: 200 * MB),
+                book("bookPlaying", bytes: 200 * MB),
+            ],
+            podcasts: [show],
+            episodes: [
+                episode("epAuto", podcast: "p", bytes: 50 * MB, daysAgo: 0),
+                episode("epQueued", podcast: "p", bytes: 50 * MB, daysAgo: 5),
+                episode("epInProgress", podcast: "p", bytes: 50 * MB, daysAgo: 6),
+            ],
+            states: [
+                "bookInProgress": inProgress("bookInProgress"),
+                "epInProgress": MediaState(id: "epInProgress", mediaKind: .episode, positionSeconds: 120, lastHeardAt: epoch),
+            ],
+            localMedia: [
+                "bookRequested": LocalMedia(mediaId: "bookRequested", mediaKind: .audiobook, state: .queued, isManualDownload: true),
+                "bookPinned": LocalMedia(mediaId: "bookPinned", mediaKind: .audiobook, state: .removed, isPinned: true),
+            ],
+            queueItemIds: ["bookQueued", "epQueued"],
+            activeMediaId: "bookPlaying",
+            availableDiskBytes: 100 * GB,
+            onWiFi: true,
+            now: epoch
+        )
+
+        let plan = StoragePlanner.plan(input)
+        let downloadedIds = Set(plan.toDownload.map(\.mediaId))
+
+        #expect(!downloadedIds.contains("bookUnstarted"))
+        #expect(!downloadedIds.contains("bookInProgress"))
+        #expect(!downloadedIds.contains("bookQueued"))
+        #expect(downloadedIds == ["bookRequested", "bookPinned", "bookPlaying", "epAuto", "epQueued", "epInProgress"])
     }
 
     @Test("Over budget evicts finished, then unstarted low priority, then unstarted furthest from the queue, then in-progress")
@@ -140,6 +184,7 @@ struct StoragePlannerTests {
                 "reading": downloaded("reading", bytes: 1536 * MB),
                 "evicted": downloaded("evicted", bytes: 1 * GB),
                 "olderRequest": LocalMedia(mediaId: "olderRequest", mediaKind: .audiobook, state: .queued),
+                "queued": LocalMedia(mediaId: "queued", mediaKind: .audiobook, state: .queued),
             ],
             queueItemIds: ["queued"],
             availableDiskBytes: 100 * GB,
@@ -163,7 +208,10 @@ struct StoragePlannerTests {
             settings: settings,
             audiobooks: [book("reading", bytes: 2 * GB), book("queued", bytes: 1 * GB)],
             states: ["reading": inProgress("reading")],
-            localMedia: ["reading": downloaded("reading", bytes: 2 * GB)],
+            localMedia: [
+                "reading": downloaded("reading", bytes: 2 * GB),
+                "queued": LocalMedia(mediaId: "queued", mediaKind: .audiobook, state: .queued),
+            ],
             queueItemIds: ["queued"],
             availableDiskBytes: 100 * GB,
             onWiFi: true
@@ -185,6 +233,10 @@ struct StoragePlannerTests {
             podcasts: [cellularShow, wifiShow],
             episodes: [episode("cellEp", podcast: "cell", bytes: 50 * MB), episode("wifiEp", podcast: "wifi", bytes: 50 * MB)],
             states: ["bookAllow": cellularBook, "bookInherit": inProgress("bookInherit")],
+            localMedia: [
+                "bookAllow": LocalMedia(mediaId: "bookAllow", mediaKind: .audiobook, state: .queued, isManualDownload: true),
+                "bookInherit": LocalMedia(mediaId: "bookInherit", mediaKind: .audiobook, state: .queued, isManualDownload: true),
+            ],
             availableDiskBytes: 100 * GB,
             onWiFi: false
         )
