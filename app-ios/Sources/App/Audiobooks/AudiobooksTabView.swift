@@ -76,8 +76,8 @@ struct AudiobooksTabView: View {
     var onPlayFrom: ((PlayableItem, Double) -> Void)?
 
     @Environment(LocalStore.self) private var store
-    @Observe(AudiobookEntry.all) private var entries
-    @Observe(AppSettings.current) private var settings
+    @Observe(AudiobookEntry.all, async: true) private var entries
+    @Observe(AppSettings.current, async: true) private var settings
 
     @AppStorage("audiobooks.filter") private var filter: AudiobookFilter = .inProgress
     @AppStorage("audiobooks.layout") private var layout: AudiobookLayout = .list
@@ -139,6 +139,9 @@ struct AudiobooksTabView: View {
         .onAppear {
             if filter == .inProgress, !entries.isEmpty, !entries.contains(where: \.isInProgress) { filter = .all }
         }
+        .onChange(of: entries.isEmpty) { _, isEmpty in
+            if !isEmpty, filter == .inProgress, !entries.contains(where: \.isInProgress) { filter = .all }
+        }
         .feedback(self)
     }
 
@@ -166,10 +169,18 @@ struct AudiobooksTabView: View {
     }
 
     private var filterChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        var counts: [AudiobookFilter: Int] = [.all: entries.count]
+        for entry in entries {
+            if entry.isInProgress { counts[.inProgress, default: 0] += 1 }
+            if entry.isDownloaded { counts[.downloaded, default: 0] += 1 }
+            if entry.isUnstarted { counts[.unstarted, default: 0] += 1 }
+            if entry.isFinished { counts[.finished, default: 0] += 1 }
+            if !entry.book.series.isEmpty { counts[.series, default: 0] += 1 }
+        }
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(AudiobookFilter.allCases) { option in
-                    FilterChip(label: option.label, count: entries.count(where: option.includes), isSelected: filter == option) {
+                    FilterChip(label: option.label, count: counts[option, default: 0], isSelected: filter == option) {
                         withAnimation(.snappy) { filter = option }
                     }
                 }
@@ -231,7 +242,7 @@ struct AudiobooksTabView: View {
                 downloadCenter.removeLocalFile(mediaId: entry.id, kind: .audiobook)
             }]
         }
-        if downloadCenter.activeProgress[entry.id] != nil {
+        if entry.local?.state == .downloading || downloadCenter.isDownloading(entry.id) {
             return [SwipeAction(title: "Cancel Download", systemImage: "xmark", tint: Theme.warning) {
                 downloadCenter.cancelDownload(mediaId: entry.id)
             }]
@@ -254,7 +265,7 @@ struct AudiobooksTabView: View {
             Button("Remove Download", systemImage: "trash", role: .destructive) {
                 downloadCenter.removeLocalFile(mediaId: entry.id, kind: .audiobook)
             }
-        } else if downloadCenter.activeProgress[entry.id] == nil {
+        } else if entry.local?.state != .downloading && !downloadCenter.isDownloading(entry.id) {
             Button("Download", systemImage: "arrow.down.circle") {
                 downloadCenter.download(item: entry.playableItem(settings: settings), manual: true, allowCellularOverride: false)
             }
@@ -382,7 +393,7 @@ struct AudiobookRow: View {
                         .foregroundStyle(entry.isFinished ? Theme.success : Theme.textSecondary)
                         .monospacedDigit()
                     Spacer(minLength: 0)
-                    DownloadStatusIcon(entry: entry, downloadCenter: downloadCenter)
+                    DownloadStatusIcon(entry: entry, progressSlot: downloadCenter.progressSlot(for: entry.id))
                 }
                 if entry.isInProgress {
                     ProgressCapsule(progress: entry.progress, tint: Theme.audiobookAccent)
@@ -417,14 +428,14 @@ struct AudiobookCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            CoverArtworkView(audiobook: entry.book, downloadCenter: downloadCenter, cornerRadius: Theme.cornerRadius)
-                .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
+            CoverArtworkView(audiobook: entry.book, downloadCenter: downloadCenter, cornerRadius: Theme.cornerRadius, targetPixels: 360)
                 .overlay(alignment: .topTrailing) {
-                    DownloadStatusIcon(entry: entry, downloadCenter: downloadCenter)
-                        .padding(6)
-                        .background(.ultraThinMaterial, in: .circle)
-                        .padding(6)
-                        .opacity(entry.isDownloaded || entry.isPinned || downloadCenter.activeProgress[entry.id] != nil ? 1 : 0)
+                    if entry.isDownloaded || entry.isPinned || entry.local?.state == .downloading || entry.local?.state == .failed {
+                        DownloadStatusIcon(entry: entry, progressSlot: downloadCenter.progressSlot(for: entry.id))
+                            .padding(6)
+                            .background(Color.black.opacity(0.65), in: .circle)
+                            .padding(6)
+                    }
                 }
                 .overlay(alignment: .bottomLeading) {
                     if isActive { NowPlayingGlyph(isPlaying: isPlaying).padding(8) }
@@ -471,26 +482,27 @@ struct ProgressCapsule: View {
     let tint: Color
 
     var body: some View {
+        let clamped = min(1, max(0, progress))
         Capsule()
             .fill(Theme.separator)
             .frame(height: 3)
-            .overlay(alignment: .leading) {
-                GeometryReader { proxy in
-                    Capsule().fill(tint).frame(width: proxy.size.width * min(1, max(0, progress)))
-                }
+            .overlay {
+                Capsule()
+                    .fill(tint)
+                    .scaleEffect(x: clamped, y: 1, anchor: .leading)
             }
+            .clipShape(.capsule)
             .accessibilityHidden(true)
-            .feedback(self)
     }
 }
 
 struct DownloadStatusIcon: View {
     let entry: AudiobookEntry
-    let downloadCenter: DownloadCenter
+    let progressSlot: DownloadProgressSlot
 
     var body: some View {
         Group {
-            if let progress = downloadCenter.activeProgress[entry.id] {
+            if let progress = progressSlot.fraction {
                 ProgressView(value: progress)
                     .progressViewStyle(.circular)
                     .controlSize(.mini)
@@ -511,7 +523,6 @@ struct DownloadStatusIcon: View {
             }
         }
         .font(.system(size: 13, weight: .semibold))
-        .feedback(self)
     }
 }
 
@@ -526,7 +537,6 @@ struct NowPlayingGlyph: View {
             .padding(5)
             .background(Theme.accent, in: .circle)
             .accessibilityLabel(isPlaying ? "Now playing" : "Paused")
-            .feedback(self)
     }
 }
 

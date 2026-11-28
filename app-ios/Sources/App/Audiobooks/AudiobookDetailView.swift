@@ -123,7 +123,7 @@ struct AudiobookDetailView: View {
     private func hero(_ entry: AudiobookEntry) -> some View {
         let book = entry.book
         return VStack(spacing: 14) {
-            CoverArtworkView(audiobook: book, downloadCenter: downloadCenter, cornerRadius: Theme.cornerRadius)
+            CoverArtworkView(audiobook: book, downloadCenter: downloadCenter, cornerRadius: Theme.cornerRadius, targetPixels: 600)
                 .frame(maxWidth: 260)
                 .shadow(color: .black.opacity(0.25), radius: 18, y: 10)
                 .padding(.top, 8)
@@ -164,7 +164,7 @@ struct AudiobookDetailView: View {
     // MARK: Actions
 
     private func actions(_ entry: AudiobookEntry, isActive: Bool) -> some View {
-        let progress = downloadCenter.activeProgress[entry.id]
+        let progress = downloadCenter.progressSlot(for: entry.id).fraction
         return VStack(spacing: 12) {
             Button {
                 onPlay(entry.playableItem(settings: settings))

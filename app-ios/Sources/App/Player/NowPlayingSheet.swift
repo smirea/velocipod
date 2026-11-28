@@ -118,7 +118,8 @@ struct NowPlayingSheet: View {
                     downloadCenter: downloadCenter,
                     cornerRadius: 20,
                     placeholderSymbol: item.mediaKind == .audiobook ? "book.closed.fill" : "waveform",
-                    tint: item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent
+                    tint: item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent,
+                    targetPixels: 600
                 )
                 .frame(maxWidth: 270)
                 .shadow(color: .black.opacity(0.2), radius: 18, y: 10)
@@ -129,7 +130,7 @@ struct NowPlayingSheet: View {
                         .font(.title3.weight(.bold))
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
-                    Text(session.activeChapter?.title ?? item.subtitle)
+                    Text(session.activeChapterTitle ?? item.subtitle)
                         .font(AppFont.rowTitle)
                         .foregroundStyle(Theme.textSecondary)
                         .lineLimit(1)

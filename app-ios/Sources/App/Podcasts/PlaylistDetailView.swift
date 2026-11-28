@@ -8,13 +8,13 @@ struct PlaylistDetailView: View {
     let playlistId: String
     let actions: PodcastPlaybackActions
 
-    @Observe(Playlist.all) private var playlists
-    @Observe(Podcast.all) private var podcasts
-    @Observe(Episode.all) private var episodes
-    @Observe(Audiobook.all) private var audiobooks
-    @Observe(MediaState.all) private var states
-    @Observe(LocalMedia.all) private var localMedia
-    @Observe(AppSettings.current) private var settings
+    @Observe(Playlist.all, async: true) private var playlists
+    @Observe(Podcast.all, async: true) private var podcasts
+    @Observe(Episode.summaries, async: true) private var episodes
+    @Observe(Audiobook.summaries, async: true) private var audiobooks
+    @Observe(MediaState.all, async: true) private var states
+    @Observe(LocalMedia.all, async: true) private var localMedia
+    @Observe(AppSettings.current, async: true) private var settings
 
     @State private var editing: PlaylistEditorTarget?
     @State private var editMode: EditMode = .inactive

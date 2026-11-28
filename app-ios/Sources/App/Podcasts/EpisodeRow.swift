@@ -39,7 +39,7 @@ struct EpisodeRow: View {
     var showsPodcastTitle = false
     var isActive = false
     var isPlaying = false
-    var downloadProgress: Double?
+    let progressSlot: DownloadProgressSlot
     let onPlay: () -> Void
     let onQueueNext: () -> Void
     let onDownload: () -> Void
@@ -84,7 +84,13 @@ struct EpisodeRow: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                statusPill
+                EpisodeStatusPill(
+                    isActive: isActive,
+                    isPlaying: isPlaying,
+                    isDownloaded: isDownloaded,
+                    isFailed: local?.state == .failed,
+                    progressSlot: progressSlot
+                )
             }
             .padding(.vertical, 10)
             .padding(.horizontal, Theme.margin)
@@ -138,36 +144,12 @@ struct EpisodeRow: View {
         return parts.joined(separator: " · ")
     }
 
-    @ViewBuilder
-    private var statusPill: some View {
-        Group {
-            if isActive {
-                Image(systemName: isPlaying ? "waveform" : "pause.fill")
-                    .symbolEffect(.variableColor.iterative, isActive: isPlaying)
-                    .foregroundStyle(Theme.accent)
-            } else if let downloadProgress {
-                ProgressView(value: downloadProgress)
-                    .progressViewStyle(.circular)
-                    .controlSize(.small)
-                    .tint(Theme.accent)
-            } else if isDownloaded {
-                Image(systemName: "arrow.down.circle.fill").foregroundStyle(Theme.textTertiary)
-            } else if local?.state == .failed {
-                Image(systemName: "exclamationmark.circle").foregroundStyle(Theme.warning)
-            }
-        }
-        .font(.system(size: 15, weight: .semibold))
-        .frame(width: 24, height: 24)
-        .padding(.top, 2)
-        .accessibilityHidden(true)
-    }
-
     private var accessibilityText: String {
         var parts = [item.title]
         if showsPodcastTitle { parts.insert(item.subtitle, at: 0) }
         parts.append(metaLine)
         if isActive { parts.append(isPlaying ? "Now playing" : "Paused") }
-        if let downloadProgress { parts.append("Downloading \(Int(downloadProgress * 100)) percent") }
+        if local?.state == .downloading { parts.append("Downloading") }
         else if isDownloaded { parts.append("Downloaded") }
         else if local?.state == .failed { parts.append("Download failed") }
         return parts.joined(separator: ", ")
@@ -187,5 +169,36 @@ struct EpisodeRow: View {
                 queue.updatedAt = .now
             }
         }
+    }
+}
+
+private struct EpisodeStatusPill: View {
+    let isActive: Bool
+    let isPlaying: Bool
+    let isDownloaded: Bool
+    let isFailed: Bool
+    let progressSlot: DownloadProgressSlot
+
+    var body: some View {
+        Group {
+            if isActive {
+                Image(systemName: isPlaying ? "waveform" : "pause.fill")
+                    .symbolEffect(.variableColor.iterative, isActive: isPlaying)
+                    .foregroundStyle(Theme.accent)
+            } else if let progress = progressSlot.fraction {
+                ProgressView(value: progress)
+                    .progressViewStyle(.circular)
+                    .controlSize(.small)
+                    .tint(Theme.accent)
+            } else if isDownloaded {
+                Image(systemName: "arrow.down.circle.fill").foregroundStyle(Theme.textTertiary)
+            } else if isFailed {
+                Image(systemName: "exclamationmark.circle").foregroundStyle(Theme.warning)
+            }
+        }
+        .font(.system(size: 15, weight: .semibold))
+        .frame(width: 24, height: 24)
+        .padding(.top, 2)
+        .accessibilityHidden(true)
     }
 }

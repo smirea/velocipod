@@ -69,7 +69,8 @@ struct AudiobookEntry: Identifiable, Hashable, Sendable {
     }
 
     static let all = DatabaseQuery<[AudiobookEntry]>([]) { db in
-        let books = try Audiobook.fetchAll(db, sql: "SELECT * FROM audiobooks ORDER BY title COLLATE NOCASE ASC")
+        // Omit large `chapters` JSON and `description` text from the library list; detail & player hydrate by id.
+        let books = try Audiobook.fetchAll(db, sql: Audiobook.listSQL)
         let states = try MediaState.fetchAll(db, sql: "SELECT * FROM media_state WHERE media_kind = 'audiobook'")
         let locals = try LocalMedia.fetchAll(db, sql: "SELECT * FROM local_media WHERE media_kind = 'audiobook'")
         let positions = try LocalPlaybackPosition.fetchAll(db)

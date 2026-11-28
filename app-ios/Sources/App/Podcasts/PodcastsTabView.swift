@@ -4,12 +4,12 @@ import SwiftUI
 /// Playback hooks and live player state the podcast screens hand to every row.
 @MainActor
 struct PodcastPlaybackActions {
+    let downloadCenter: DownloadCenter
     let onPlay: (PlayableItem) -> Void
     let onQueueNext: (PlayableItem) -> Void
     let onDownload: (PlayableItem) -> Void
     let onRemoveDownload: (String) -> Void
     let activeMediaId: String?
-    let downloadProgress: [String: Double]
     let isPlaying: Bool
 
     func row(
@@ -32,7 +32,7 @@ struct PodcastPlaybackActions {
             showsPodcastTitle: showsPodcastTitle,
             isActive: activeMediaId == item.id,
             isPlaying: isPlaying && activeMediaId == item.id,
-            downloadProgress: downloadProgress[item.id],
+            progressSlot: downloadCenter.progressSlot(for: item.id),
             onPlay: {
                 onPlay(item)
                 if let prepare { Task { @MainActor in await prepare() } }
@@ -53,18 +53,18 @@ enum PodcastRoute: Hashable {
 struct PodcastsTabView: View {
     @Environment(LocalStore.self) private var store
 
+    let downloadCenter: DownloadCenter
     let onPlay: (PlayableItem) -> Void
     let onQueueNext: (PlayableItem) -> Void
     let onDownload: (PlayableItem) -> Void
     let onRemoveDownload: (String) -> Void
     let activeMediaId: String?
-    let downloadProgress: [String: Double]
     let isPlaying: Bool
 
-    @Observe(Podcast.subscribed) private var podcasts
-    @Observe(Episode.all) private var episodes
-    @Observe(MediaState.all) private var states
-    @Observe(Playlist.all) private var playlists
+    @Observe(Podcast.subscribed, async: true) private var podcasts
+    @Observe(Episode.summaries, async: true) private var episodes
+    @Observe(MediaState.all, async: true) private var states
+    @Observe(Playlist.all, async: true) private var playlists
 
     @State private var showingAdd = false
     @State private var editor: PlaylistEditorTarget?
@@ -72,12 +72,12 @@ struct PodcastsTabView: View {
 
     private var actions: PodcastPlaybackActions {
         PodcastPlaybackActions(
+            downloadCenter: downloadCenter,
             onPlay: onPlay,
             onQueueNext: onQueueNext,
             onDownload: onDownload,
             onRemoveDownload: onRemoveDownload,
             activeMediaId: activeMediaId,
-            downloadProgress: downloadProgress,
             isPlaying: isPlaying
         )
     }

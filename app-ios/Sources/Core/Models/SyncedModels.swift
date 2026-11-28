@@ -135,8 +135,21 @@ struct Audiobook: Stamped {
         container["updated_at"] = Instant.text(updatedAt)
     }
 
+    static let listSQL = """
+        SELECT id, title, subtitle, authors, narrators, series, genres, '' AS description,
+               publisher, published_year, asin, isbn, duration_seconds, audio_key, audio_size_bytes,
+               audio_hash, sample_rate_hz, integrated_lufs, cover_key, pdf_key, '[]' AS chapters,
+               created_at, updated_at
+        FROM audiobooks ORDER BY title COLLATE NOCASE ASC
+    """
+
     static let all = DatabaseQuery<[Audiobook]>([]) { db in
         try Audiobook.fetchAll(db, sql: "SELECT * FROM audiobooks ORDER BY title COLLATE NOCASE ASC")
+    }
+
+    /// Lightweight list query omitting large `chapters` JSON and `description` blobs for smooth scrolling.
+    static let summaries = DatabaseQuery<[Audiobook]>([]) { db in
+        try Audiobook.fetchAll(db, sql: listSQL)
     }
 
     static func byId(_ id: String) -> DatabaseQuery<Audiobook?> {
@@ -304,8 +317,19 @@ struct Episode: SyncedRecord {
         container["created_at"] = Instant.text(createdAt)
     }
 
+    static let listSQL = """
+        SELECT id, podcast_id, guid, title, '' AS summary, published_at, duration_seconds,
+               audio_url, audio_size_bytes, artwork_url, chapters_url, transcript_url, created_at
+        FROM episodes ORDER BY published_at DESC
+    """
+
     static let all = DatabaseQuery<[Episode]>([]) { db in
         try Episode.fetchAll(db, sql: "SELECT * FROM episodes ORDER BY published_at DESC")
+    }
+
+    /// Lightweight list query omitting large HTML `summary` blobs for smooth scrolling.
+    static let summaries = DatabaseQuery<[Episode]>([]) { db in
+        try Episode.fetchAll(db, sql: listSQL)
     }
 
     static func forPodcast(_ podcastId: String) -> DatabaseQuery<[Episode]> {

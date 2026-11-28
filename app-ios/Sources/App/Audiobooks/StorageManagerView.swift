@@ -45,8 +45,8 @@ struct StorageManagerView: View {
     let downloadCenter: DownloadCenter
 
     @Environment(LocalStore.self) private var store
-    @Observe(AppSettings.current) private var settings
-    @Observe(StorageItem.all) private var items
+    @Observe(AppSettings.current, async: true) private var settings
+    @Observe(StorageItem.all, async: true) private var items
     @State private var sort: Sort = .size
     @State private var optimizing = false
 
@@ -61,7 +61,7 @@ struct StorageManagerView: View {
 
     var body: some View {
         let downloaded = items.filter { $0.local.state == .downloaded }
-        let active = items.filter { $0.local.state != .downloaded || downloadCenter.activeProgress[$0.id] != nil }
+        let active = items.filter { $0.local.state != .downloaded || downloadCenter.isDownloading($0.id) }
         let bookBytes = downloaded.filter { $0.local.mediaKind == .audiobook }.reduce(Int64(0)) { $0 + $1.local.sizeBytes }
         let podcastBytes = downloaded.filter { $0.local.mediaKind == .episode }.reduce(Int64(0)) { $0 + $1.local.sizeBytes }
 
@@ -176,7 +176,7 @@ struct StorageManagerView: View {
             sectionHeader("Downloading", detail: "\(active.count)")
             VStack(spacing: 0) {
                 ForEach(active) { item in
-                    ActiveDownloadRow(item: item, progress: downloadCenter.activeProgress[item.id], downloadCenter: downloadCenter)
+                    ActiveDownloadRow(item: item, progressSlot: downloadCenter.progressSlot(for: item.id), downloadCenter: downloadCenter)
                     if item.id != active.last?.id { Divider().padding(.leading, 64) }
                 }
             }
@@ -340,10 +340,11 @@ struct StorageUsageCard: View {
 
 struct ActiveDownloadRow: View {
     let item: StorageItem
-    let progress: Double?
+    let progressSlot: DownloadProgressSlot
     let downloadCenter: DownloadCenter
 
     var body: some View {
+        let progress = progressSlot.fraction
         HStack(spacing: 12) {
             artwork
                 .frame(width: 40, height: 40)

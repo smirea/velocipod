@@ -11,7 +11,14 @@ struct MiniPlayerBar: View {
             if let item = session.currentItem {
                 activeBar(item: item)
             } else if let pending = session.pendingPlayItem {
-                downloadingBar(item: pending, progress: downloadCenter.activeProgress[pending.id] ?? 0)
+                DownloadingMiniBar(
+                    item: pending,
+                    progressSlot: downloadCenter.progressSlot(for: pending.id),
+                    onCancel: {
+                        session.downloads.cancelDownload(mediaId: pending.id)
+                        session.stop()
+                    }
+                )
             }
         }
         .feedback(self)
@@ -31,7 +38,7 @@ struct MiniPlayerBar: View {
                             .foregroundStyle(Theme.textPrimary)
                             .lineLimit(1)
                         if !isInline {
-                            Text(session.activeChapter?.title ?? item.subtitle)
+                            Text(session.activeChapterTitle ?? item.subtitle)
                                 .font(AppFont.rowDetail)
                                 .foregroundStyle(Theme.textSecondary)
                                 .lineLimit(1)
@@ -74,7 +81,27 @@ struct MiniPlayerBar: View {
         .padding(.vertical, isInline ? 6 : 8)
     }
 
-    private func downloadingBar(item: PlayableItem, progress: Double) -> some View {
+    @ViewBuilder
+    private func miniArtwork(item: PlayableItem) -> some View {
+        CoverArtworkView(
+            key: item.coverKey ?? item.artworkURL?.absoluteString,
+            downloadCenter: downloadCenter,
+            cornerRadius: 7,
+            placeholderSymbol: item.mediaKind == .audiobook ? "book.closed.fill" : "dot.radiowaves.left.and.right",
+            tint: item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent,
+            targetPixels: 120
+        )
+        .frame(width: 36, height: 36)
+    }
+}
+
+private struct DownloadingMiniBar: View {
+    let item: PlayableItem
+    let progressSlot: DownloadProgressSlot
+    let onCancel: () -> Void
+
+    var body: some View {
+        let progress = progressSlot.fraction ?? 0
         HStack(spacing: 10) {
             ProgressView(value: progress)
                 .progressViewStyle(.circular)
@@ -88,10 +115,7 @@ struct MiniPlayerBar: View {
                     .foregroundStyle(Theme.textSecondary)
             }
             Spacer(minLength: 0)
-            Button {
-                session.downloads.cancelDownload(mediaId: item.id)
-                session.stop()
-            } label: {
+            Button(action: onCancel) {
                 Image(systemName: "xmark.circle.fill")
                     .foregroundStyle(Theme.textSecondary)
             }
@@ -100,17 +124,5 @@ struct MiniPlayerBar: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-    }
-
-    @ViewBuilder
-    private func miniArtwork(item: PlayableItem) -> some View {
-        CoverArtworkView(
-            key: item.coverKey ?? item.artworkURL?.absoluteString,
-            downloadCenter: downloadCenter,
-            cornerRadius: 7,
-            placeholderSymbol: item.mediaKind == .audiobook ? "book.closed.fill" : "dot.radiowaves.left.and.right",
-            tint: item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent
-        )
-        .frame(width: 36, height: 36)
     }
 }

@@ -17,9 +17,9 @@ struct PodcastDetailView: View {
 
     @Observe private var podcast: Podcast?
     @Observe private var episodes: [Episode]
-    @Observe(MediaState.all) private var states
-    @Observe(LocalMedia.all) private var localMedia
-    @Observe(AppSettings.current) private var settings
+    @Observe(MediaState.all, async: true) private var states
+    @Observe(LocalMedia.all, async: true) private var localMedia
+    @Observe(AppSettings.current, async: true) private var settings
 
     @State private var filter: EpisodeFilter = .unplayed
     @State private var archive: [ArchiveEpisode]?

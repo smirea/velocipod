@@ -4,19 +4,20 @@ import SwiftUI
 struct ListenTabView<Artwork: View>: View {
     @Environment(LocalStore.self) private var store
     let session: PlayerSession
+    let downloadCenter: DownloadCenter
     let onOpenPlaylist: (Playlist) -> Void
     let onCreatePlaylist: () -> Void
     let onOpenAudiobook: (Audiobook) -> Void
     let onJumpToTab: (AppTab) -> Void
     @ViewBuilder let artwork: (PlayableItem, CGFloat) -> Artwork
 
-    @Observe(Playlist.all) private var playlists
-    @Observe(Audiobook.all) private var audiobooks
-    @Observe(Episode.all) private var episodes
-    @Observe(Podcast.all) private var podcasts
-    @Observe(MediaState.all) private var mediaStates
-    @Observe(LocalMedia.all) private var localMedia
-    @Observe(AppSettings.current) private var settings
+    @Observe(Playlist.all, async: true) private var playlists
+    @Observe(Audiobook.summaries, async: true) private var audiobooks
+    @Observe(Episode.summaries, async: true) private var episodes
+    @Observe(Podcast.all, async: true) private var podcasts
+    @Observe(MediaState.all, async: true) private var mediaStates
+    @Observe(LocalMedia.all, async: true) private var localMedia
+    @Observe(AppSettings.current, async: true) private var settings
 
     var body: some View {
         let stateById = Dictionary(uniqueKeysWithValues: mediaStates.map { ($0.id, $0) })
@@ -201,12 +202,10 @@ struct ListenTabView<Artwork: View>: View {
         book: Audiobook?
     ) -> some View {
         let isActive = session.currentItem?.id == item.id
-        let isPlaying = isActive && session.snapshot.isPlaying
-        let position = isActive ? session.snapshot.currentTimeSeconds : (state?.positionSeconds ?? 0)
+        let isPlaying = isActive && session.isPlaying
+        let storedPosition = state?.positionSeconds ?? 0
         let duration = max(1, item.durationSeconds)
-        let progress = min(1, max(0, position / duration))
-        let remaining = max(0, duration - position)
-        let dlProgress = session.downloads.activeProgress[item.id]
+        let storedRemaining = max(0, duration - storedPosition)
 
         return HStack(spacing: 12) {
             Button {
@@ -220,30 +219,26 @@ struct ListenTabView<Artwork: View>: View {
                                 .font(AppFont.badge)
                                 .foregroundStyle(item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent)
                                 .lineLimit(1)
-                            downloadBadge(local: local, progress: dlProgress)
+                            ListenDownloadBadge(local: local, progressSlot: downloadCenter.progressSlot(for: item.id))
                         }
                         Text(item.title)
                             .font(AppFont.listTitle)
                             .foregroundStyle(Theme.textPrimary)
                             .lineLimit(1)
-                        ProgressView(value: progress)
-                            .tint(item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent)
-                            .accessibilityHidden(true)
-                        HStack {
-                            Text(Formatters.remaining(remaining, rate: item.effectiveConfig.speed))
-                                .font(AppFont.rowDetail)
-                                .foregroundStyle(Theme.textSecondary)
-                            Spacer()
-                            Text("\(Int((progress * 100).rounded()))%")
-                                .font(AppFont.time)
-                                .foregroundStyle(Theme.textTertiary)
-                        }
+                        ContinueCardProgress(
+                            session: session,
+                            isActive: isActive,
+                            storedPosition: storedPosition,
+                            duration: duration,
+                            speed: item.effectiveConfig.speed,
+                            tint: item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent
+                        )
                     }
                 }
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(isPlaying ? "Pause" : "Resume") \(item.title), \(Formatters.remaining(remaining, rate: item.effectiveConfig.speed))")
+            .accessibilityLabel("\(isPlaying ? "Pause" : "Resume") \(item.title), \(Formatters.remaining(storedRemaining, rate: item.effectiveConfig.speed))")
 
             VStack(spacing: 8) {
                 Button {
@@ -287,9 +282,8 @@ struct ListenTabView<Artwork: View>: View {
 
     private func queueRow(item: PlayableItem, state: MediaState?, local: LocalMedia?) -> some View {
         let isActive = session.currentItem?.id == item.id
-        let isPlaying = isActive && session.snapshot.isPlaying
+        let isPlaying = isActive && session.isPlaying
         let remaining = max(0, item.durationSeconds - (state?.positionSeconds ?? 0))
-        let dlProgress = session.downloads.activeProgress[item.id]
 
         return HStack(spacing: 12) {
             Button {
@@ -311,7 +305,7 @@ struct ListenTabView<Artwork: View>: View {
                             Text(Formatters.remaining(remaining, rate: item.effectiveConfig.speed))
                                 .font(AppFont.rowDetail)
                                 .foregroundStyle(Theme.textSecondary)
-                            downloadBadge(local: local, progress: dlProgress)
+                            ListenDownloadBadge(local: local, progressSlot: downloadCenter.progressSlot(for: item.id))
                         }
                     }
                     Spacer(minLength: 0)
@@ -348,7 +342,6 @@ struct ListenTabView<Artwork: View>: View {
     private func recentEpisodeRow(item: PlayableItem, state: MediaState?, local: LocalMedia?) -> some View {
         let isActive = session.currentItem?.id == item.id
         let remaining = max(0, item.durationSeconds - (state?.positionSeconds ?? 0))
-        let dlProgress = session.downloads.activeProgress[item.id]
 
         return Button {
             session.play(item: item)
@@ -372,7 +365,7 @@ struct ListenTabView<Artwork: View>: View {
                                 .font(AppFont.rowDetail)
                                 .foregroundStyle(Theme.textSecondary)
                         }
-                        downloadBadge(local: local, progress: dlProgress)
+                        ListenDownloadBadge(local: local, progressSlot: downloadCenter.progressSlot(for: item.id))
                     }
                 }
                 Spacer(minLength: 0)
@@ -410,25 +403,6 @@ struct ListenTabView<Artwork: View>: View {
                 .foregroundStyle(Theme.textSecondary)
         }
         .padding(.horizontal, Theme.margin)
-    }
-
-    @ViewBuilder
-    private func downloadBadge(local: LocalMedia?, progress: Double?) -> some View {
-        if let progress, progress > 0, progress < 1 {
-            Text("\(Int((progress * 100).rounded()))%")
-                .font(AppFont.badge)
-                .foregroundStyle(Theme.voiceBoost)
-        } else if local?.state == .downloaded {
-            Image(systemName: "arrow.down.circle.fill")
-                .font(.caption2)
-                .foregroundStyle(Theme.success)
-                .accessibilityLabel("Downloaded")
-        } else if local?.state == .queued || local?.state == .downloading {
-            Image(systemName: "arrow.down.circle")
-                .font(.caption2)
-                .foregroundStyle(Theme.warning)
-                .accessibilityLabel("Downloading")
-        }
     }
 
     private func trailingActions(for item: PlayableItem, local: LocalMedia?) -> [SwipeAction] {
@@ -527,6 +501,56 @@ struct ListenTabView<Artwork: View>: View {
                 )
             }
             return nil
+        }
+    }
+}
+
+private struct ListenDownloadBadge: View {
+    let local: LocalMedia?
+    let progressSlot: DownloadProgressSlot
+
+    var body: some View {
+        if let progress = progressSlot.fraction, progress > 0, progress < 1 {
+            Text("\(Int((progress * 100).rounded()))%")
+                .font(AppFont.badge)
+                .foregroundStyle(Theme.voiceBoost)
+        } else if local?.state == .downloaded {
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.caption2)
+                .foregroundStyle(Theme.success)
+                .accessibilityLabel("Downloaded")
+        } else if local?.state == .queued || local?.state == .downloading {
+            Image(systemName: "arrow.down.circle")
+                .font(.caption2)
+                .foregroundStyle(Theme.warning)
+                .accessibilityLabel("Downloading")
+        }
+    }
+}
+
+private struct ContinueCardProgress: View {
+    let session: PlayerSession
+    let isActive: Bool
+    let storedPosition: Double
+    let duration: Double
+    let speed: Double
+    let tint: Color
+
+    var body: some View {
+        let position = isActive ? session.snapshot.currentTimeSeconds : storedPosition
+        let progress = min(1, max(0, position / duration))
+        let remaining = max(0, duration - position)
+        VStack(spacing: 4) {
+            ProgressCapsule(progress: progress, tint: tint)
+            HStack {
+                Text(Formatters.remaining(remaining, rate: speed))
+                    .font(AppFont.rowDetail)
+                    .foregroundStyle(Theme.textSecondary)
+                Spacer()
+                Text("\(Int((progress * 100).rounded()))%")
+                    .font(AppFont.time)
+                    .foregroundStyle(Theme.textTertiary)
+            }
         }
     }
 }

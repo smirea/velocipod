@@ -7,11 +7,11 @@ struct SettingsTabView<StorageDestination: View>: View {
     let downloads: any DownloadCenterProtocol
     @ViewBuilder let storageDestination: () -> StorageDestination
 
-    @Observe(AppSettings.current) private var settings
-    @Observe(LocalMedia.all) private var localMedia
-    @Observe(MediaState.all) private var mediaStates
-    @Observe(Audiobook.all) private var audiobooks
-    @Observe(Podcast.subscribed) private var subscribedPodcasts
+    @Observe(AppSettings.current, async: true) private var settings
+    @Observe(LocalMedia.all, async: true) private var localMedia
+    @Observe(MediaState.all, async: true) private var mediaStates
+    @Observe(Audiobook.summaries, async: true) private var audiobooks
+    @Observe(Podcast.subscribed, async: true) private var subscribedPodcasts
 
     @State private var isSyncing = false
     @State private var isMaintainingStorage = false

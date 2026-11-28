@@ -1,27 +1,38 @@
-import Feedback
 import SwiftUI
 import UIKit
 
 /// Downsampled cover art for books (`coverKey` in R2) and podcasts (`artworkUrl`), served from
-/// `DownloadCenter`'s disk cache with a small in-memory layer so scrolling never decodes twice.
+/// `DownloadCenter`'s disk cache with a synchronous in-memory hit path so scrolling never stalls main.
 struct CoverArtworkView: View {
     let key: String?
     let downloadCenter: DownloadCenter
     var cornerRadius: CGFloat = Theme.smallCornerRadius
     var placeholderSymbol: String = "book.closed.fill"
     var tint: Color = Theme.audiobookAccent
+    var targetPixels: Int = 240
 
-    @State private var image: UIImage?
+    @State private var loadedKey: String?
+    @State private var loadedImage: UIImage?
+
+    private var cacheKey: String? {
+        guard let key, !key.isEmpty else { return nil }
+        return "\(key)#\(targetPixels)"
+    }
 
     var body: some View {
+        let resolved: UIImage? = if let cacheKey {
+            loadedKey == cacheKey ? loadedImage : CoverMemoryCache.shared.image(for: cacheKey)
+        } else {
+            nil
+        }
+
         Color.clear
             .aspectRatio(1, contentMode: .fit)
             .overlay {
-                if let image {
-                    Image(uiImage: image)
+                if let resolved {
+                    Image(uiImage: resolved)
                         .resizable()
                         .scaledToFill()
-                        .transition(.opacity)
                 } else {
                     placeholder
                 }
@@ -31,9 +42,8 @@ struct CoverArtworkView: View {
                 RoundedRectangle(cornerRadius: cornerRadius)
                     .strokeBorder(Theme.separator, lineWidth: 0.5)
             }
-            .task(id: key) { await load() }
+            .task(id: cacheKey) { await loadIfNeeded() }
             .accessibilityHidden(true)
-            .feedback(self)
     }
 
     private var placeholder: some View {
@@ -45,40 +55,68 @@ struct CoverArtworkView: View {
         }
     }
 
-    private func load() async {
-        guard let key, !key.isEmpty else {
-            image = nil
+    private func loadIfNeeded() async {
+        guard let key, !key.isEmpty, let cacheKey else {
+            loadedKey = nil
+            loadedImage = nil
             return
         }
-        if let cached = CoverMemoryCache.shared.image(for: key) {
-            image = cached
+        if let cached = CoverMemoryCache.shared.image(for: cacheKey) {
+            if loadedKey != cacheKey || loadedImage !== cached {
+                loadedKey = cacheKey
+                loadedImage = cached
+            }
             return
         }
-        image = nil
-        let url: URL? = if let cached = downloadCenter.cachedCoverURL(for: key) {
-            cached
-        } else {
-            await downloadCenter.fetchCoverIfNeeded(key: key)
+
+        // Check disk cache and decode off the main thread so fast scrolling never performs filesystem I/O on main.
+        let maxPixels = targetPixels
+        if let decoded = await Task.detached(priority: .userInitiated, operation: { () -> UIImage? in
+            guard let url = DownloadCenter.cachedCoverURLNonisolated(for: key) else { return nil }
+            return Self.decodeThumbnail(at: url, maxPixels: maxPixels)
+        }).value {
+            guard !Task.isCancelled else { return }
+            CoverMemoryCache.shared.insert(decoded, for: cacheKey)
+            loadedKey = cacheKey
+            loadedImage = decoded
+            return
         }
-        guard let url, !Task.isCancelled else { return }
+
+        guard !Task.isCancelled else { return }
+        guard let url = await downloadCenter.fetchCoverIfNeeded(key: key), !Task.isCancelled else { return }
         let decoded = await Task.detached(priority: .userInitiated) {
-            UIImage(contentsOfFile: url.path)?.preparingForDisplay()
+            Self.decodeThumbnail(at: url, maxPixels: maxPixels)
         }.value
         guard let decoded, !Task.isCancelled else { return }
-        CoverMemoryCache.shared.insert(decoded, for: key)
-        withAnimation(.easeOut(duration: 0.15)) { image = decoded }
+        CoverMemoryCache.shared.insert(decoded, for: cacheKey)
+        loadedKey = cacheKey
+        loadedImage = decoded
+    }
+
+    nonisolated private static func decodeThumbnail(at url: URL, maxPixels: Int) -> UIImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            return nil
+        }
+        let options = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+        ] as CFDictionary
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
+        return UIImage(cgImage: cgImage)
     }
 }
 
 extension CoverArtworkView {
-    init(audiobook: Audiobook, downloadCenter: DownloadCenter, cornerRadius: CGFloat = Theme.smallCornerRadius) {
-        self.init(key: audiobook.coverKey, downloadCenter: downloadCenter, cornerRadius: cornerRadius)
+    init(audiobook: Audiobook, downloadCenter: DownloadCenter, cornerRadius: CGFloat = Theme.smallCornerRadius, targetPixels: Int = 240) {
+        self.init(key: audiobook.coverKey, downloadCenter: downloadCenter, cornerRadius: cornerRadius, targetPixels: targetPixels)
     }
 
-    init(podcastArtworkUrl: String?, downloadCenter: DownloadCenter, cornerRadius: CGFloat = Theme.smallCornerRadius) {
+    init(podcastArtworkUrl: String?, downloadCenter: DownloadCenter, cornerRadius: CGFloat = Theme.smallCornerRadius, targetPixels: Int = 240) {
         self.init(
             key: podcastArtworkUrl, downloadCenter: downloadCenter, cornerRadius: cornerRadius,
-            placeholderSymbol: "dot.radiowaves.left.and.right", tint: Theme.podcastAccent
+            placeholderSymbol: "dot.radiowaves.left.and.right", tint: Theme.podcastAccent, targetPixels: targetPixels
         )
     }
 }

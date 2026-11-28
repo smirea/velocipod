@@ -31,6 +31,7 @@ final class PlayerSession {
 
     private(set) var currentItem: PlayableItem?
     private(set) var isPlaying = false
+    private(set) var activeChapterTitle: String?
     private(set) var snapshot = AudioPlaybackSnapshot()
     private(set) var pendingPlayItem: PlayableItem?
     @ObservationIgnored private var pendingPlayRequestedAt: Date?
@@ -171,6 +172,7 @@ final class PlayerSession {
         engine.stop()
         currentItem = nil
         isPlaying = false
+        activeChapterTitle = nil
         pendingPlayItem = nil
         pendingPlayRequestedAt = nil
         cancelSleepTimer()
@@ -395,7 +397,11 @@ final class PlayerSession {
             (
                 localPos: try LocalPlaybackPosition.fetchOne(db, key: item.id),
                 state: try MediaState.fetchOne(db, key: item.id),
-                localMedia: try LocalMedia.fetchOne(db, key: item.id)
+                localMedia: try LocalMedia.fetchOne(db, key: item.id),
+                book: item.mediaKind == .audiobook && (item.chapters.isEmpty || item.summary.isEmpty)
+                    ? try Audiobook.fetchOne(db, key: item.id) : nil,
+                episode: item.mediaKind == .episode && item.summary.isEmpty
+                    ? try Episode.fetchOne(db, key: item.id) : nil
             )
         }
         let localMedia = stored?.localMedia
@@ -412,14 +418,20 @@ final class PlayerSession {
         }
         let resolvedLufs = item.integratedLufs ?? localMedia?.measuredLufs
         let resolvedDuration = localMedia?.trueDurationSeconds ?? item.durationSeconds
-        let resolvedChapters = item.chapters.isEmpty ? (localMedia?.localChapters ?? []) : item.chapters
+        let catalogChapters = stored?.book?.chapters ?? item.chapters
+        let resolvedChapters = catalogChapters.isEmpty ? (localMedia?.localChapters ?? []) : catalogChapters
+        let resolvedSummary = if !item.summary.isEmpty {
+            item.summary
+        } else {
+            stored?.book?.description ?? stored?.episode?.summary ?? ""
+        }
         let hydrated = PlayableItem(
             id: item.id, mediaKind: item.mediaKind, title: item.title, subtitle: item.subtitle,
             author: item.author, podcastId: item.podcastId, durationSeconds: resolvedDuration,
             sampleRateHz: item.sampleRateHz, integratedLufs: resolvedLufs, chapters: resolvedChapters,
             skipSegments: item.skipSegments, mediaKey: item.mediaKey, remoteAudioURL: item.remoteAudioURL,
             coverKey: item.coverKey, artworkURL: item.artworkURL, pdfKey: item.pdfKey,
-            summary: item.summary, audioSizeBytes: item.audioSizeBytes, initialPositionSeconds: startPosition,
+            summary: resolvedSummary, audioSizeBytes: item.audioSizeBytes, initialPositionSeconds: startPosition,
             effectiveConfig: item.effectiveConfig, allowsCellular: item.allowsCellular
         )
 
@@ -435,6 +447,7 @@ final class PlayerSession {
             currentItem = hydrated
             lastChapterIndexForSleep = activeChapterIndex
             lastNowPlayingChapterIndex = activeChapterIndex
+            activeChapterTitle = activeChapter?.title
             pausedAt = nil
             engine.play()
             isPlaying = true
@@ -487,8 +500,8 @@ final class PlayerSession {
         guard let item = currentItem else { return }
         let now = Date.now
 
-        // High-frequency local-only position persistence every 2s (zero sync churn).
-        if snap.isPlaying && now.timeIntervalSince(lastLocalPositionWrite) >= 2.0 {
+        // High-frequency local-only position persistence every 5s (zero sync churn, minimal DB observer churn).
+        if snap.isPlaying && now.timeIntervalSince(lastLocalPositionWrite) >= 5.0 {
             lastLocalPositionWrite = now
             store.saveLocalPosition(mediaId: item.id, positionSeconds: snap.currentTimeSeconds)
         }
@@ -509,6 +522,7 @@ final class PlayerSession {
         }
         if currentIdx != lastNowPlayingChapterIndex {
             lastNowPlayingChapterIndex = currentIdx
+            activeChapterTitle = activeChapter?.title
             updateNowPlayingInfo()
         }
     }

@@ -8,6 +8,42 @@ import os
 import Synchronization
 import UniformTypeIdentifiers
 
+/// Per-item observable progress slot so a download's progress ticks invalidate only its own row/badge,
+/// never `RootView`, tabs, or sibling rows while scrolling.
+@MainActor @Observable
+final class DownloadProgressSlot {
+    var fraction: Double?
+    init(_ fraction: Double? = nil) { self.fraction = fraction }
+}
+
+/// Bounds concurrent cover downloads/downsamples so scrolling past 100+ uncached covers never saturates CPU or disk.
+private actor CoverFetchGate {
+    private let limit: Int
+    private var active = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(limit: Int = 4) { self.limit = limit }
+
+    func acquire() async {
+        if active < limit {
+            active += 1
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func release() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.resume()
+        } else {
+            active = max(0, active - 1)
+        }
+    }
+}
+
 /// Owns every device download: background `URLSession` transfers for episodes and books, the storage budget
 /// (`StoragePlanner`), and the cover/PDF caches. Progress lives only in memory; SQLite sees one row write per
 /// state change (queued → downloading → downloaded/failed), never per progress tick.
@@ -21,7 +57,10 @@ final class DownloadCenter: DownloadCenterProtocol {
     /// Set by the app delegate's `handleEventsForBackgroundURLSession`; called once the session drains.
     static var backgroundCompletionHandlers: [String: () -> Void] = [:]
 
-    private(set) var activeProgress: [String: Double] = [:]
+    /// Snapshot dictionary for protocol/diagnostics; never observed globally so progress ticks don't re-render tabs.
+    @ObservationIgnored private(set) var activeProgress: [String: Double] = [:]
+    /// Changes only when a download starts, finishes, cancels, or fails — never on progress ticks.
+    private(set) var activeDownloadIds: Set<String> = []
     private(set) var onWiFi = true
     private(set) var lastPlan: StoragePlan?
     private(set) var availableDiskBytes: Int64 = 0
@@ -32,6 +71,8 @@ final class DownloadCenter: DownloadCenterProtocol {
 
     @ObservationIgnored private let store: LocalStore
     @ObservationIgnored private let delegate = SessionDelegate()
+    @ObservationIgnored private let coverGate = CoverFetchGate(limit: 4)
+    @ObservationIgnored private var progressSlots: [String: DownloadProgressSlot] = [:]
     @ObservationIgnored private var wifiSession: URLSession?
     @ObservationIgnored private var cellularSession: URLSession?
     @ObservationIgnored private var tasks: [String: URLSessionDownloadTask] = [:]
@@ -59,6 +100,29 @@ final class DownloadCenter: DownloadCenterProtocol {
     init(store: LocalStore) {
         self.store = store
         delegate.owner = self
+    }
+
+    func progressSlot(for mediaId: String) -> DownloadProgressSlot {
+        if let existing = progressSlots[mediaId] { return existing }
+        let slot = DownloadProgressSlot(activeProgress[mediaId])
+        progressSlots[mediaId] = slot
+        return slot
+    }
+
+    func isDownloading(_ mediaId: String) -> Bool {
+        activeDownloadIds.contains(mediaId)
+    }
+
+    private func setProgress(_ fraction: Double?, for mediaId: String) {
+        activeProgress[mediaId] = fraction
+        if fraction != nil {
+            if !activeDownloadIds.contains(mediaId) { activeDownloadIds.insert(mediaId) }
+        } else {
+            if activeDownloadIds.contains(mediaId) { activeDownloadIds.remove(mediaId) }
+        }
+        if let slot = progressSlots[mediaId], slot.fraction != fraction {
+            slot.fraction = fraction
+        }
     }
 
     // MARK: - Lifecycle
@@ -135,7 +199,7 @@ final class DownloadCenter: DownloadCenterProtocol {
                       let ref = TaskRef(download.taskDescription) else { continue }
                 if task.state == .running || task.state == .suspended {
                     tasks[ref.mediaId] = download
-                    activeProgress[ref.mediaId] = download.progress.fractionCompleted
+                    setProgress(download.progress.fractionCompleted, for: ref.mediaId)
                 }
             }
         }
@@ -218,7 +282,7 @@ final class DownloadCenter: DownloadCenterProtocol {
 
     func cancelDownload(mediaId: String) {
         tasks.removeValue(forKey: mediaId)?.cancel()
-        activeProgress[mediaId] = nil
+        setProgress(nil, for: mediaId)
         try? FileManager.default.removeItem(at: resumeDataURL(mediaId))
         store.write { db in
             guard var row = try LocalMedia.fetchOne(db, key: mediaId), row.state != .downloaded else { return }
@@ -242,7 +306,7 @@ final class DownloadCenter: DownloadCenterProtocol {
         evictedForSpaceBytes: Int64?
     ) {
         tasks.removeValue(forKey: mediaId)?.cancel()
-        activeProgress[mediaId] = nil
+        setProgress(nil, for: mediaId)
         let fm = FileManager.default
         let fileURL = LocalMedia.fileURL(mediaId: mediaId, mediaKind: kind)
         let actualSize = (try? fm.attributesOfItem(atPath: fileURL.path)[.size] as? NSNumber)?.int64Value ?? 0
@@ -292,30 +356,36 @@ final class DownloadCenter: DownloadCenterProtocol {
             lastMaintenanceAt = .now
         }
 
-        availableDiskBytes = Self.availableDiskBytes()
-        let snapshot: Snapshot
-        do {
-            snapshot = try await store.read { try Snapshot.fetch($0) }
-        } catch {
-            Self.log.error("Storage maintenance read failed: \(String(describing: error))")
+        let inFlightReceived = tasks.mapValues { max(Int64(0), $0.countOfBytesReceived) }
+        let activeMediaId = activeMediaIdProvider()
+        let currentOnWiFi = onWiFi
+        let computed: (diskBytes: Int64, plan: StoragePlan, localMap: [String: LocalMedia])? = await Task.detached(priority: .utility) { [store] in
+            let diskBytes = Self.availableDiskBytes()
+            guard let snapshot = try? await store.read({ try Snapshot.fetch($0) }) else { return nil }
+            let localMap = Dictionary(snapshot.local.map { ($0.mediaId, $0) }, uniquingKeysWith: { a, _ in a })
+            let input = StoragePlannerInput(
+                settings: snapshot.settings.storage,
+                podcastSettings: snapshot.settings.podcasts,
+                audiobooks: snapshot.audiobooks,
+                podcasts: snapshot.podcasts,
+                episodes: snapshot.episodes,
+                states: Dictionary(snapshot.states.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }),
+                localMedia: localMap,
+                queueItemIds: snapshot.queue,
+                activeMediaId: activeMediaId,
+                availableDiskBytes: diskBytes,
+                inFlightReceivedBytes: inFlightReceived,
+                onWiFi: currentOnWiFi
+            )
+            return (diskBytes, StoragePlanner.plan(input), localMap)
+        }.value
+
+        guard let computed else {
+            Self.log.error("Storage maintenance snapshot failed")
             return
         }
-        let inFlightReceived = tasks.mapValues { max(Int64(0), $0.countOfBytesReceived) }
-        let input = StoragePlannerInput(
-            settings: snapshot.settings.storage,
-            podcastSettings: snapshot.settings.podcasts,
-            audiobooks: snapshot.audiobooks,
-            podcasts: snapshot.podcasts,
-            episodes: snapshot.episodes,
-            states: Dictionary(snapshot.states.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }),
-            localMedia: Dictionary(snapshot.local.map { ($0.mediaId, $0) }, uniquingKeysWith: { a, _ in a }),
-            queueItemIds: snapshot.queue,
-            activeMediaId: activeMediaIdProvider(),
-            availableDiskBytes: availableDiskBytes,
-            inFlightReceivedBytes: inFlightReceived,
-            onWiFi: onWiFi
-        )
-        let plan = StoragePlanner.plan(input)
+        availableDiskBytes = computed.diskBytes
+        let plan = computed.plan
         lastPlan = plan
         for eviction in plan.toEvict {
             Self.log.info("Evicting \(eviction.mediaId, privacy: .public) (\(eviction.reason.rawValue, privacy: .public))")
@@ -330,7 +400,7 @@ final class DownloadCenter: DownloadCenterProtocol {
             enqueue(
                 mediaId: candidate.mediaId, kind: candidate.mediaKind, source: candidate.source,
                 expectedBytes: candidate.sizeBytes, allowsCellular: candidate.allowsCellular,
-                manual: input.localMedia[candidate.mediaId]?.isManualDownload ?? false,
+                manual: computed.localMap[candidate.mediaId]?.isManualDownload ?? false,
                 resetOverrides: false
             )
         }
@@ -367,7 +437,7 @@ final class DownloadCenter: DownloadCenterProtocol {
         task.taskDescription = TaskRef(mediaId: mediaId, kind: kind).description
         if expectedBytes > 0 { task.countOfBytesClientExpectsToReceive = expectedBytes }
         tasks[mediaId] = task
-        activeProgress[mediaId] = 0
+        setProgress(0, for: mediaId)
         store.write { db in
             var row = try LocalMedia.fetchOne(db, key: mediaId) ?? LocalMedia(mediaId: mediaId, mediaKind: kind)
             row.state = .downloading
@@ -404,12 +474,12 @@ final class DownloadCenter: DownloadCenterProtocol {
     fileprivate func didProgress(_ ref: TaskRef, fraction: Double) {
         guard tasks[ref.mediaId] != nil else { return }
         let previous = activeProgress[ref.mediaId] ?? 0
-        if fraction >= 1 || fraction - previous >= 0.005 { activeProgress[ref.mediaId] = fraction }
+        if fraction >= 1 || fraction - previous >= 0.015 { setProgress(fraction, for: ref.mediaId) }
     }
 
     fileprivate func didFinish(_ ref: TaskRef, sizeBytes: Int64) {
         tasks[ref.mediaId] = nil
-        activeProgress[ref.mediaId] = nil
+        setProgress(nil, for: ref.mediaId)
         let write = store.write { db in
             var row = try LocalMedia.fetchOne(db, key: ref.mediaId) ?? LocalMedia(mediaId: ref.mediaId, mediaKind: ref.kind)
             row.state = .downloaded
@@ -456,7 +526,7 @@ final class DownloadCenter: DownloadCenterProtocol {
 
     fileprivate func didFail(_ ref: TaskRef, message: String, resumeData: Data?, cancelled: Bool) {
         let wasTracked = tasks.removeValue(forKey: ref.mediaId) != nil
-        activeProgress[ref.mediaId] = nil
+        setProgress(nil, for: ref.mediaId)
         if let resumeData { try? resumeData.write(to: resumeDataURL(ref.mediaId)) }
         guard wasTracked || !cancelled else { return }
         Self.log.error("Download \(ref.mediaId, privacy: .public) failed: \(message, privacy: .public)")
@@ -484,14 +554,17 @@ final class DownloadCenter: DownloadCenterProtocol {
 
     // MARK: - Covers
 
-    func cachedCoverURL(for key: String) -> URL? {
-        let url = Self.coverFileURL(for: key)
+    nonisolated static func cachedCoverURLNonisolated(for key: String) -> URL? {
+        let url = coverFileURL(for: key)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    func cachedCoverURL(for key: String) -> URL? {
+        Self.cachedCoverURLNonisolated(for: key)
     }
 
     /// `key` is an R2 cover key (`audiobooks/<id>/<sha>.jpg`) or an absolute podcast artwork URL.
     func fetchCoverIfNeeded(key: String) async -> URL? {
-        if let cached = cachedCoverURL(for: key) { return cached }
         if let running = coverTasks[key] { return await running.value }
         let request: URLRequest
         if key.hasPrefix("http://") || key.hasPrefix("https://") {
@@ -502,7 +575,14 @@ final class DownloadCenter: DownloadCenterProtocol {
             request = r2
         }
         let destination = Self.coverFileURL(for: key)
+        let gate = coverGate
         let task = Task<URL?, Never>.detached(priority: .utility) {
+            if let existing = Self.cachedCoverURLNonisolated(for: key) { return existing }
+            guard !Task.isCancelled else { return nil }
+            await gate.acquire()
+            defer { Task { await gate.release() } }
+            if let existing = Self.cachedCoverURLNonisolated(for: key) { return existing }
+            guard !Task.isCancelled else { return nil }
             do {
                 let (data, response) = try await URLSession.shared.data(for: request)
                 guard (response as? HTTPURLResponse)?.statusCode ?? 200 < 300 else { return nil }
@@ -594,9 +674,9 @@ private struct Snapshot: Sendable {
     static func fetch(_ db: Database) throws -> Snapshot {
         Snapshot(
             settings: try AppSettings.fetchOne(db, key: AppSettings.rowID) ?? AppSettings(),
-            audiobooks: try Audiobook.fetchAll(db),
+            audiobooks: try Audiobook.fetchAll(db, sql: Audiobook.listSQL),
             podcasts: try Podcast.fetchAll(db),
-            episodes: try Episode.fetchAll(db),
+            episodes: try Episode.fetchAll(db, sql: Episode.listSQL),
             states: try MediaState.fetchAll(db),
             local: try LocalMedia.fetchAll(db),
             queue: try Playlist.fetchOne(db, key: Playlist.queueID)?.itemIds ?? []
@@ -629,17 +709,19 @@ private struct TaskRef: CustomStringConvertible, Sendable {
 /// `owner` is assigned once in `DownloadCenter.init`, before either session exists, and never again.
 private final class SessionDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     weak var owner: DownloadCenter?
-    private let lastReported = Mutex<[String: Double]>([:])
+    private let lastReported = Mutex<[String: (fraction: Double, at: TimeInterval)]>([:])
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData _: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         guard let ref = TaskRef(downloadTask.taskDescription) else { return }
         let expected = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : downloadTask.countOfBytesClientExpectsToReceive
         guard expected > 0 else { return }
         let fraction = min(1, Double(totalBytesWritten) / Double(expected))
+        let now = Date().timeIntervalSinceReferenceDate
         let shouldSend = lastReported.withLock { map -> Bool in
-            let prev = map[ref.mediaId] ?? -1
-            if fraction < 1 && fraction - prev < 0.01 { return false }
-            map[ref.mediaId] = fraction
+            if let prev = map[ref.mediaId], fraction < 1, fraction - prev.fraction < 0.02, now - prev.at < 0.25 {
+                return false
+            }
+            map[ref.mediaId] = (fraction, now)
             return true
         }
         guard shouldSend else { return }

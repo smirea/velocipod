@@ -32,12 +32,12 @@ struct RootView: View {
 
     private var podcastActions: PodcastPlaybackActions {
         PodcastPlaybackActions(
+            downloadCenter: downloadCenter,
             onPlay: { item in session.play(item: item) },
             onQueueNext: { item in session.addToQueue(item, playNext: true) },
             onDownload: { item in downloadCenter.download(item: item, manual: true, allowCellularOverride: item.allowsCellular) },
             onRemoveDownload: { mediaId in downloadCenter.removeLocalFile(mediaId: mediaId, kind: .episode) },
             activeMediaId: session.activeMediaId,
-            downloadProgress: downloadCenter.activeProgress,
             isPlaying: session.isPlaying
         )
     }
@@ -50,6 +50,7 @@ struct RootView: View {
                 NavigationStack(path: $listenPath) {
                     ListenTabView(
                         session: session,
+                        downloadCenter: downloadCenter,
                         onOpenPlaylist: { playlist in listenPath.append(ListenRoute.playlist(playlist.id)) },
                         onCreatePlaylist: { showingNewPlaylist = true },
                         onOpenAudiobook: { book in listenPath.append(ListenRoute.audiobook(book.id)) },
@@ -86,12 +87,12 @@ struct RootView: View {
             Tab("Podcasts", systemImage: "dot.radiowaves.left.and.right", value: .podcasts) {
                 NavigationStack {
                     PodcastsTabView(
+                        downloadCenter: downloadCenter,
                         onPlay: { item in session.play(item: item) },
                         onQueueNext: { item in session.addToQueue(item, playNext: true) },
                         onDownload: { item in downloadCenter.download(item: item, manual: true, allowCellularOverride: item.allowsCellular) },
                         onRemoveDownload: { mediaId in downloadCenter.removeLocalFile(mediaId: mediaId, kind: .episode) },
                         activeMediaId: session.activeMediaId,
-                        downloadProgress: downloadCenter.activeProgress,
                         isPlaying: session.isPlaying
                     )
                 }
