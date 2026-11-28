@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import GRDB
 import MediaPlayer
 import Observation
 import os
@@ -56,6 +57,9 @@ final class PlayerSession {
     @ObservationIgnored private var lastChapterIndexForSleep: Int?
     @ObservationIgnored private var lastNowPlayingChapterIndex: Int?
     @ObservationIgnored private var artworkImageCache: (id: String, image: UIImage)?
+    @ObservationIgnored private var loadGeneration = 0
+    @ObservationIgnored private var restoreTask: Task<Void, Never>?
+    @ObservationIgnored private var settingsObservation: AnyDatabaseCancellable?
 
     init(
         store: LocalStore,
@@ -66,8 +70,28 @@ final class PlayerSession {
         self.engine = engine
         self.downloads = downloads
 
-        configureRemoteCommands()
+        Self.installRemoteCommands(session: self)
+        observeRemoteSkipIntervals()
         wireCallbacks()
+    }
+
+    /// Loads the last item paused at its saved position so the mini player, Control Center, the lock screen,
+    /// and headphone play buttons can resume it after a relaunch without opening a screen first.
+    func restoreLastPlayed() {
+        restoreTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.restoreTask = nil }
+            let candidate = try? await store.read { db in
+                PlaybackResume.lastPlayed(
+                    states: try MediaState.fetchAll(db),
+                    localPositions: try LocalPlaybackPosition.fetchAll(db)
+                )
+            }
+            guard let candidate = candidate ?? nil, let item = await buildPlayableItem(mediaId: candidate.mediaId) else { return }
+            let fileURL = LocalMedia.fileURL(mediaId: item.id, mediaKind: item.mediaKind)
+            guard !Task.isCancelled, activeMediaId == nil, FileManager.default.fileExists(atPath: fileURL.path) else { return }
+            await loadAndStart(item: item, fileURL: fileURL, startAt: nil, autoplay: false, pausedSince: candidate.heardAt)
+        }
     }
 
     var activeMediaId: String? { currentItem?.id ?? pendingPlayItem?.id }
@@ -84,6 +108,7 @@ final class PlayerSession {
     }
 
     func play(item: PlayableItem, startAt overrideSeconds: Double? = nil) {
+        restoreTask?.cancel()
         // Same item already loaded: seek if requested, else resume/toggle.
         if currentItem?.id == item.id {
             if let overrideSeconds {
@@ -100,7 +125,7 @@ final class PlayerSession {
         let fileURL = LocalMedia.fileURL(mediaId: item.id, mediaKind: item.mediaKind)
         if FileManager.default.fileExists(atPath: fileURL.path) {
             pendingPlayItem = nil
-            Task { await loadAndStart(item: item, fileURL: fileURL, startAt: overrideSeconds) }
+            Task { await loadAndStart(item: item, fileURL: fileURL, startAt: overrideSeconds, autoplay: true) }
             return
         }
 
@@ -148,23 +173,26 @@ final class PlayerSession {
     }
 
     func pause() {
-        guard snapshot.isPlaying else { return }
         engine.pause()
-        pausedAt = .now
-        flushProgressToSync(isFinished: false)
-        updateNowPlayingInfo()
     }
 
     func resumePlayback() {
-        guard currentItem != nil else { return }
+        guard currentItem != nil else {
+            // A headphone or lock-screen play right after launch can land before the restore finishes loading.
+            if let restoreTask {
+                Task {
+                    await restoreTask.value
+                    if self.currentItem != nil { self.resumePlayback() }
+                }
+            }
+            return
+        }
         let settings = (try? store.readBlocking { try AppSettings.current.fetch($0) }) ?? AppSettings()
         if let pausedAt, Date.now.timeIntervalSince(pausedAt) > 10, settings.playback.smartResumeSeconds > 0 {
             let rewound = max(0, snapshot.currentTimeSeconds - settings.playback.smartResumeSeconds)
             engine.seek(to: rewound, bypassSkipAtStart: false)
         }
-        pausedAt = nil
         engine.play()
-        updateNowPlayingInfo()
     }
 
     func stop() {
@@ -205,6 +233,22 @@ final class PlayerSession {
     func skipBackward() {
         let settings = (try? store.readBlocking { try AppSettings.current.fetch($0) }) ?? AppSettings()
         seek(to: snapshot.currentTimeSeconds - Double(settings.playback.skipBackSeconds), recordUndo: false, bypassSkipAtStart: true)
+    }
+
+    func remoteNextTrack() {
+        switch currentItem?.remoteTrackAction {
+        case .chapter: nextChapter()
+        case .skip: skipForward()
+        case nil: break
+        }
+    }
+
+    func remotePreviousTrack() {
+        switch currentItem?.remoteTrackAction {
+        case .chapter: previousChapter()
+        case .skip: skipBackward()
+        case nil: break
+        }
     }
 
     func nextChapter() {
@@ -389,7 +433,9 @@ final class PlayerSession {
         downloads.download(item: queued, manual: true, allowCellularOverride: allowCellularOverride)
     }
 
-    private func loadAndStart(item: PlayableItem, fileURL: URL, startAt: Double?) async {
+    private func loadAndStart(item: PlayableItem, fileURL: URL, startAt: Double?, autoplay: Bool, pausedSince: Date? = nil) async {
+        loadGeneration += 1
+        let generation = loadGeneration
         flushProgressToSync(isFinished: false)
         lastSyncedSmartSpeedSaved = 0
 
@@ -404,6 +450,7 @@ final class PlayerSession {
                     ? try Episode.fetchOne(db, key: item.id) : nil
             )
         }
+        guard generation == loadGeneration else { return }
         let localMedia = stored?.localMedia
         let startPosition: Double
         if let startAt {
@@ -444,16 +491,17 @@ final class PlayerSession {
                 config: hydrated.effectiveConfig,
                 skipSegments: item.skipSegments
             )
+            guard generation == loadGeneration else { return }
             currentItem = hydrated
             lastChapterIndexForSleep = activeChapterIndex
             lastNowPlayingChapterIndex = activeChapterIndex
             activeChapterTitle = activeChapter?.title
-            pausedAt = nil
-            engine.play()
-            isPlaying = true
+            pausedAt = autoplay ? nil : pausedSince
+            if autoplay { engine.play() }
             loadNowPlayingArtwork(for: hydrated)
             updateNowPlayingInfo()
         } catch {
+            guard generation == loadGeneration else { return }
             Self.log.error("Failed to load audio \(item.id): \(String(describing: error))")
             snapshot.errorMessage = error.localizedDescription
         }
@@ -462,9 +510,17 @@ final class PlayerSession {
     private func wireCallbacks() {
         engine.onSnapshotChange = { [weak self] snap in
             guard let self else { return }
+            // Every stop lands here, including ones the engine makes itself (AirPods out, headphones unplugged,
+            // a call), so Smart Resume and the saved position cover them too. The flush runs before the
+            // snapshot is replaced because `stop()` publishes a zeroed one.
+            if self.isPlaying && !snap.isPlaying {
+                self.pausedAt = .now
+                self.flushProgressToSync(isFinished: false)
+            }
             self.snapshot = snap
             if self.isPlaying != snap.isPlaying {
                 self.isPlaying = snap.isPlaying
+                if snap.isPlaying { self.pausedAt = nil }
                 self.updateNowPlayingInfo()
             }
             self.handleTick(snap)
@@ -486,7 +542,7 @@ final class PlayerSession {
             guard UIApplication.shared.applicationState == .active,
                   Date.now.timeIntervalSince(requestedAt) <= 300 else { return }
             let fileURL = LocalMedia.fileURL(mediaId: pending.id, mediaKind: pending.mediaKind)
-            Task { await self.loadAndStart(item: pending, fileURL: fileURL, startAt: pending.initialPositionSeconds) }
+            Task { await self.loadAndStart(item: pending, fileURL: fileURL, startAt: pending.initialPositionSeconds, autoplay: true) }
         }
         downloads.onDownloadFailed = { [weak self] mediaId, message in
             guard let self, self.pendingPlayItem?.id == mediaId else { return }
@@ -630,8 +686,20 @@ final class PlayerSession {
         undoSeekLabel = nil
     }
 
-    private func configureRemoteCommands() {
-        Self.installRemoteCommands(session: self)
+    private func observeRemoteSkipIntervals() {
+        settingsObservation = ValueObservation.trackingConstantRegion(AppSettings.current.fetch)
+            .map { [$0.playback.skipBackSeconds, $0.playback.skipForwardSeconds] }
+            .removeDuplicates()
+            .start(
+                in: store.database.pool,
+                scheduling: .immediate,
+                onError: { Self.log.error("Settings observation failed: \(String(describing: $0))") },
+                onChange: { intervals in
+                    let cc = MPRemoteCommandCenter.shared()
+                    cc.skipBackwardCommand.preferredIntervals = [NSNumber(value: intervals[0])]
+                    cc.skipForwardCommand.preferredIntervals = [NSNumber(value: intervals[1])]
+                }
+            )
     }
 
     nonisolated private static func installRemoteCommands(session: PlayerSession) {
@@ -652,13 +720,11 @@ final class PlayerSession {
             return .success
         }
         cc.skipBackwardCommand.isEnabled = true
-        cc.skipBackwardCommand.preferredIntervals = [15]
         cc.skipBackwardCommand.addTarget { [weak session] _ in
             Task { @MainActor in session?.skipBackward() }
             return .success
         }
         cc.skipForwardCommand.isEnabled = true
-        cc.skipForwardCommand.preferredIntervals = [30]
         cc.skipForwardCommand.addTarget { [weak session] _ in
             Task { @MainActor in session?.skipForward() }
             return .success
@@ -681,12 +747,12 @@ final class PlayerSession {
         }
         cc.nextTrackCommand.isEnabled = true
         cc.nextTrackCommand.addTarget { [weak session] _ in
-            Task { @MainActor in session?.nextChapter() }
+            Task { @MainActor in session?.remoteNextTrack() }
             return .success
         }
         cc.previousTrackCommand.isEnabled = true
         cc.previousTrackCommand.addTarget { [weak session] _ in
-            Task { @MainActor in session?.previousChapter() }
+            Task { @MainActor in session?.remotePreviousTrack() }
             return .success
         }
     }

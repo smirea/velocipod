@@ -3,6 +3,7 @@ import SwiftUI
 
 struct MiniPlayerBar: View {
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    @Observe(AppSettings.current) private var settings
     let session: PlayerSession
     let downloadCenter: DownloadCenter
 
@@ -67,13 +68,13 @@ struct MiniPlayerBar: View {
                     Button {
                         session.skipForward()
                     } label: {
-                        Image(systemName: "goforward.30")
+                        Image(systemName: "goforward.\(settings.playback.skipForwardSeconds)")
                             .font(.system(size: 17, weight: .semibold))
                             .frame(width: 32, height: 32)
                             .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Skip forward")
+                    .accessibilityLabel("Skip forward \(settings.playback.skipForwardSeconds) seconds")
                 }
             }
         }
