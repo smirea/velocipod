@@ -1,3 +1,18 @@
+# Product
+
+- **Private, single-user app**: Velocipod combines **Overcast** (podcasts) and **Audible** (audiobooks) into one native SwiftUI app for a single user. Never design for multi-tenancy, public App Store discovery, onboarding wizards, or generic account systems.
+- **Selective storage**: The user should never have to download their entire library onto the phone.
+  - **Audiobooks**: Cloud-backed library with explicit download/offload per book (storage backend under evaluation — iCloud Drive container vs. Cloudflare R2; see `docs/research.md`).
+  - **Podcasts**: Overcast-style global and per-podcast controls for auto-download, episode retention limits (e.g., keep latest 1/3/5/all), auto-delete after completion, and manual download protection.
+- **Audio processing**: Custom `AVAudioEngine`-based playback pipeline supporting pitch-preserving speed controls, Smart Speed (dynamic silence compression, not hard clipping), and Voice Boost (LUFS loudness normalization + dynamics + limiting), with separate defaults for podcasts vs. audiobooks and per-show/per-book overrides.
+- **Future ad extraction (do not implement yet)**: The user plans to integrate an existing podcast ad-extraction script later. Keep the playback and episode models cleanly ready for it (non-destructive skip ranges and/or canonical processed audio URL overrides), and remember that Dynamic Ad Insertion (DAI) requires ad timestamps to match the exact downloaded audio bytes.
+- **Research & design reference**: See `docs/research.md` for detailed DSP, storage, infrastructure trade-offs, and implementation milestones.
+
+# UX
+
+- Follow **Overcast's high-level design**: fast, focused, low-chrome, playlist- and library-first home screen, persistent floating mini-player, slide-up Now Playing sheet with swipeable panes (Info/Show Notes, Player, Audio Effects/Chapters/Bookmarks), swipe gestures on episode rows, and accidental-seek undo.
+- Build natively with **Liquid Glass** (iOS 27 / macOS 27): native glass surfaces and controls (`glassEffect`, `GlassEffectContainer`, `.tabViewBottomAccessory`, `.tabBarMinimizeBehavior(.onScrollDown)`), clean typography, and zero visual clutter.
+
 # Stack
 
 - Language: Swift
@@ -26,7 +41,3 @@
 - `Sources/Core` is a library with no UI or device framework imports (SwiftUI, UIKit, HealthKit, WidgetKit, ActivityKit). Logic with rules worth testing lives there, with `public` on what the app uses, and `Sources/App` reads it through `import Core`. A logic type that needs a color, an icon, or a view gets it from an extension in `Sources/App`.
 - Tests cover `Core` only and run with `swift test` on the Mac in about a second, with no app build and no simulator. The app target has no test target, so don't add one. The first test adds `Tests/CoreTests/` and `.testTarget(name: "CoreTests", dependencies: ["Core"])` to `Package.swift`. Read the `tests` skill for what earns a test.
 - `swift test` also compiles `Sources/App` for macOS, so it is the fastest compile check. CI runs it as the `package` job and builds the Xcode project as the `app` job.
-
-# README
-
-- `README.md` starts as the scaffold's placeholder. Once the project takes shape, rewrite it for this project and keep it short.
