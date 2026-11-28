@@ -30,6 +30,7 @@ struct VelocipodApp: App {
         let downloadCenter = DownloadCenter(store: store)
         let audioEngine = VelocipodAudioEngine()
         let playerSession = PlayerSession(store: store, engine: audioEngine, downloads: downloadCenter)
+        playerSession.restoreLastPlayed()
 
         downloadCenter.activeMediaIdProvider = { [weak playerSession] in playerSession?.activeMediaId }
         downloadCenter.start()

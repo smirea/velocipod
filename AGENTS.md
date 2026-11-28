@@ -16,6 +16,8 @@
 # UX
 
 - Follow **Overcast's high-level design**: fast, focused, low-chrome, color-coded playlist pills & library-first home screen, persistent floating mini-player, slide-up Now Playing sheet with swipeable panes (Player, Chapters & Bookmarks, Show Notes & PDF, Audio Effects), swipe gestures on rows, Smart Resume, and Undo Large Seek.
+- **Relaunch restore**: launch loads the most recently heard unfinished item paused at its saved position (`PlaybackResume` in `Core`), so the mini player, lock screen, and headphone play resume it. It reads existing data, the local cursor (`local_playback_position.updated_at`) and synced `media_state.last_heard_at`, whichever is newer, rather than a `UserDefaults` key or a new synced column. Only a downloaded item is restored.
+- **Remote controls**: skip intervals follow the Skip Back / Skip Forward settings. Next/previous track (AirPods double/triple press, car buttons) move between chapters for audiobooks that have them and skip back/forward everywhere else. Every pause, including ones iOS makes itself (AirPods out, unplug, a call), saves progress and arms Smart Resume.
 - Build natively with **Liquid Glass** (iOS 27): `.tabViewBottomAccessory`, `.tabBarMinimizeBehavior(.onScrollDown)`, `.glassEffect`, `GlassEffectContainer`, and `DesignSystem/` helpers (`Buttons.swift`, `Theme.swift`, `RowSwipe.swift`).
 
 # Monorepo Layout & Stack
