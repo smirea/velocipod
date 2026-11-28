@@ -61,7 +61,7 @@ class OwnerSpace extends SpaceObject<Env> {
    * 1. Performs the daily SQLite JSON dump to `BACKUPS` once per UTC day.
    * 2. Polls the stalest batch of subscribed podcast feeds when the podcast handler is wired.
    */
-  override async alarm(): Promise<void> {
+  async alarm(): Promise<void> {
     try {
       const now = new Date();
       const today = now.toISOString().slice(0, 10);
