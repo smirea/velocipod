@@ -21,6 +21,9 @@
 - **Remote controls**: skip intervals follow the Skip Back / Skip Forward settings. Next/previous track (AirPods double/triple press, car buttons) move between chapters for audiobooks that have them and skip back/forward everywhere else. Every pause, including ones iOS makes itself (AirPods out, unplug, a call), saves progress and arms Smart Resume.
 - Podcasts tab: compact playlist rows with no separators, then shows separated by one divider inset to the title. Swipe a show right to pin or unpin it, left to unsubscribe (with a confirm). Add Podcast search results sit on the sheet without a card, with a large round glass subscribe button.
 - Build natively with **Liquid Glass** (iOS 27): `.tabViewBottomAccessory`, `.tabBarMinimizeBehavior(.onScrollDown)`, `.glassEffect`, `GlassEffectContainer`, and `DesignSystem/` helpers (`Buttons.swift`, `Theme.swift`, `RowSwipe.swift`).
+- **Rows open details, artwork plays**: tapping an episode or book row anywhere (Listen, show pages, playlists) pushes its details screen (`EpisodeDetailView` or `AudiobookDetailView`) through `MediaRoute` and the `openMedia` environment action. The row's artwork, marked with a small play badge, is the one-tap play control; Continue Listening cards keep their round play button.
+- **Download state in lists**: rows show only in-flight and failed downloads. "Downloaded" is implied and gets no badge.
+- **Offline**: offline means no usable network path (`DownloadCenter.isOnline`). Then media that isn't downloaded is grayed out (`.unavailable`) and can't start, though its details still open. Cellular with downloads off is not offline: play keeps the cellular prompt. Debug builds launched with `-forceOffline` simulate it.
 
 # Monorepo Layout & Stack
 

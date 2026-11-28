@@ -27,10 +27,12 @@ struct PodcastArtwork: View {
 }
 
 /// Overcast-style episode row: artwork, title, date with speed-adjusted time left, progress bar, a status
-/// pill (download progress, downloaded, playing), and swipe actions for Play Next, played and downloads.
+/// pill (download progress, failure, playing), and swipe actions for Play Next, played and downloads.
+/// Tapping the row opens its details; the artwork is the quick play control.
 struct EpisodeRow: View {
     @Environment(LocalStore.self) private var store
     @Environment(DownloadCenter.self) private var downloadCenter
+    @Environment(\.openMedia) private var openMedia
 
     let item: PlayableItem
     let publishedAt: Date?
@@ -50,8 +52,9 @@ struct EpisodeRow: View {
     private var position: Double { isPlayed ? 0 : state?.positionSeconds ?? 0 }
 
     var body: some View {
-        Button(action: onPlay) {
-            HStack(alignment: .top, spacing: 12) {
+        let canPlay = downloadCenter.canPlay(local)
+        HStack(alignment: .top, spacing: 12) {
+            Button(action: onPlay) {
                 CoverArtworkView(
                     key: item.coverKey ?? item.artworkURL?.absoluteString,
                     downloadCenter: downloadCenter,
@@ -60,47 +63,59 @@ struct EpisodeRow: View {
                     tint: item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent
                 )
                 .frame(width: 52, height: 52)
-                VStack(alignment: .leading, spacing: 4) {
-                    if showsPodcastTitle {
-                        Text(item.subtitle)
+                .overlay(alignment: .bottomTrailing) { PlayBadge(isPlaying: isPlaying) }
+            }
+            .buttonStyle(.plain)
+            .disabled(!canPlay)
+            .accessibilityHidden(true)
+
+            Button { openMedia(item) } label: {
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if showsPodcastTitle {
+                            Text(item.subtitle)
+                                .font(AppFont.rowDetail)
+                                .foregroundStyle(Theme.textSecondary)
+                                .lineLimit(1)
+                        }
+                        Text(item.title)
+                            .font(AppFont.rowTitle)
+                            .foregroundStyle(isPlayed ? Theme.textTertiary : Theme.textPrimary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        Text(metaLine)
                             .font(AppFont.rowDetail)
                             .foregroundStyle(Theme.textSecondary)
                             .lineLimit(1)
+                        if position > 0, item.durationSeconds > 0 {
+                            ProgressView(value: min(1, position / item.durationSeconds))
+                                .tint(isActive ? Theme.accent : Theme.textTertiary)
+                                .frame(maxWidth: 160)
+                                .accessibilityHidden(true)
+                        }
                     }
-                    Text(item.title)
-                        .font(AppFont.rowTitle)
-                        .foregroundStyle(isPlayed ? Theme.textTertiary : Theme.textPrimary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                    Text(metaLine)
-                        .font(AppFont.rowDetail)
-                        .foregroundStyle(Theme.textSecondary)
-                        .lineLimit(1)
-                    if position > 0, item.durationSeconds > 0 {
-                        ProgressView(value: min(1, position / item.durationSeconds))
-                            .tint(isActive ? Theme.accent : Theme.textTertiary)
-                            .frame(maxWidth: 160)
-                            .accessibilityHidden(true)
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    EpisodeStatusPill(
+                        isActive: isActive,
+                        isPlaying: isPlaying,
+                        isFailed: local?.state == .failed,
+                        progressSlot: progressSlot
+                    )
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                EpisodeStatusPill(
-                    isActive: isActive,
-                    isPlaying: isPlaying,
-                    isDownloaded: isDownloaded,
-                    isFailed: local?.state == .failed,
-                    progressSlot: progressSlot
-                )
+                .contentShape(.rect)
             }
-            .padding(.vertical, 10)
-            .padding(.horizontal, Theme.margin)
-            .background(isActive ? Theme.accent.opacity(0.08) : Theme.background)
-            .contentShape(.rect)
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .combine)
+        .unavailable(!canPlay)
+        .padding(.vertical, 10)
+        .padding(.horizontal, Theme.margin)
+        .background(isActive ? Theme.accent.opacity(0.08) : Theme.background)
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
         .accessibilityLabel(accessibilityText)
-        .accessibilityHint("Plays the episode")
+        .accessibilityHint(item.mediaKind == .audiobook ? "Opens book details" : "Opens episode details")
+        .accessibilityAction { openMedia(item) }
+        .accessibilityAction(named: isPlaying ? "Pause" : "Play") { if canPlay { onPlay() } }
         .rowSwipeActions(
             leading: [SwipeAction(title: "Play Next", systemImage: "text.line.first.and.arrowtriangle.forward", tint: Theme.accent, action: onQueueNext)],
             trailing: trailingActions,
@@ -150,32 +165,33 @@ struct EpisodeRow: View {
         parts.append(metaLine)
         if isActive { parts.append(isPlaying ? "Now playing" : "Paused") }
         if local?.state == .downloading { parts.append("Downloading") }
-        else if isDownloaded { parts.append("Downloaded") }
         else if local?.state == .failed { parts.append("Download failed") }
         return parts.joined(separator: ", ")
     }
 
     private func togglePlayed() {
-        let markPlayed = !isPlayed
-        let itemId = item.id
-        store.updateMediaState(id: itemId, kind: item.mediaKind) { state in
-            state.isFinished = markPlayed
-            state.finishedAt = markPlayed ? .now : nil
-            if markPlayed { state.positionSeconds = 0 }
-        }
-        if markPlayed {
-            store.modify(Playlist.self, id: Playlist.queueID) { queue in
-                queue.itemIds.removeAll { $0 == itemId }
-                queue.updatedAt = .now
-            }
-        }
+        MediaActions.setPlayed(!isPlayed, id: item.id, kind: item.mediaKind, store: store)
+    }
+}
+
+/// The small play / pause disc on row artwork that marks it as the quick play control.
+struct PlayBadge: View {
+    let isPlaying: Bool
+
+    var body: some View {
+        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+            .font(.system(size: 9, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: 20, height: 20)
+            .background(.black.opacity(0.6), in: .circle)
+            .padding(3)
+            .accessibilityHidden(true)
     }
 }
 
 private struct EpisodeStatusPill: View {
     let isActive: Bool
     let isPlaying: Bool
-    let isDownloaded: Bool
     let isFailed: Bool
     let progressSlot: DownloadProgressSlot
 
@@ -190,8 +206,6 @@ private struct EpisodeStatusPill: View {
                     .progressViewStyle(.circular)
                     .controlSize(.small)
                     .tint(Theme.accent)
-            } else if isDownloaded {
-                Image(systemName: "arrow.down.circle.fill").foregroundStyle(Theme.textTertiary)
             } else if isFailed {
                 Image(systemName: "exclamationmark.circle").foregroundStyle(Theme.warning)
             }

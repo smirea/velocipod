@@ -165,6 +165,7 @@ struct AudiobookDetailView: View {
 
     private func actions(_ entry: AudiobookEntry, isActive: Bool) -> some View {
         let progress = downloadCenter.progressSlot(for: entry.id).fraction
+        let canPlay = downloadCenter.canPlay(entry.local)
         return VStack(spacing: 12) {
             Button {
                 onPlay(entry.playableItem(settings: settings))
@@ -173,8 +174,13 @@ struct AudiobookDetailView: View {
                     .frame(maxWidth: .infinity)
             }
             .primaryPill(tint: Theme.audiobookAccent)
+            .disabled(!canPlay)
 
-            if entry.isInProgress {
+            if !canPlay {
+                Label("You're offline and this book isn't downloaded.", systemImage: "wifi.slash")
+                    .font(AppFont.rowDetail)
+                    .foregroundStyle(Theme.textSecondary)
+            } else if entry.isInProgress {
                 VStack(spacing: 4) {
                     ProgressCapsule(progress: entry.progress, tint: Theme.audiobookAccent)
                     HStack {
@@ -319,6 +325,7 @@ struct AudiobookDetailView: View {
             ContentUnavailableView("No Chapters", systemImage: "list.bullet", description: Text("This book has no chapter markers."))
         } else {
             let current = entry.isInProgress || isActive ? entry.chapterIndex(at: entry.positionSeconds) : nil
+            let canPlay = downloadCenter.canPlay(entry.local)
             LazyVStack(spacing: 0) {
                 ForEach(Array(entry.book.chapters.enumerated()), id: \.element.id) { index, chapter in
                     ChapterRow(
@@ -329,9 +336,11 @@ struct AudiobookDetailView: View {
                     ) {
                         play(entry, from: chapter.startSeconds)
                     }
+                    .disabled(!canPlay)
                     Divider()
                 }
             }
+            .unavailable(!canPlay)
         }
     }
 
@@ -366,6 +375,7 @@ struct ChapterRow: View {
     let isCurrent: Bool
     let isPast: Bool
     let speed: Double
+    var tint = Theme.audiobookAccent
     let action: () -> Void
 
     var body: some View {
@@ -377,14 +387,14 @@ struct ChapterRow: View {
                     .frame(minWidth: 26, alignment: .trailing)
                 Text(chapter.title)
                     .font(isCurrent ? AppFont.rowTitle : .subheadline)
-                    .foregroundStyle(isCurrent ? Theme.audiobookAccent : (isPast ? Theme.textSecondary : Theme.textPrimary))
+                    .foregroundStyle(isCurrent ? tint : (isPast ? Theme.textSecondary : Theme.textPrimary))
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 8)
                 if isCurrent {
                     Image(systemName: "speaker.wave.2.fill")
                         .font(.caption)
-                        .foregroundStyle(Theme.audiobookAccent)
+                        .foregroundStyle(tint)
                         .accessibilityHidden(true)
                 }
                 Text(Formatters.duration(max(0, chapter.endSeconds - chapter.startSeconds) / max(0.5, speed)))

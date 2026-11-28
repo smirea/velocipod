@@ -64,3 +64,12 @@ extension Color {
         )
     }
 }
+
+extension View {
+    /// Media that can't play right now (offline and not downloaded) stays visible but reads as unavailable.
+    func unavailable(_ isUnavailable: Bool) -> some View {
+        saturation(isUnavailable ? 0 : 1)
+            .opacity(isUnavailable ? 0.4 : 1)
+            .accessibilityValue(isUnavailable ? "Not downloaded, unavailable offline" : "")
+    }
+}

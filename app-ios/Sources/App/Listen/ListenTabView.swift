@@ -3,11 +3,11 @@ import SwiftUI
 
 struct ListenTabView<Artwork: View>: View {
     @Environment(LocalStore.self) private var store
+    @Environment(\.openMedia) private var openMedia
     let session: PlayerSession
     let downloadCenter: DownloadCenter
     let onOpenPlaylist: (Playlist) -> Void
     let onCreatePlaylist: () -> Void
-    let onOpenAudiobook: (Audiobook) -> Void
     let onJumpToTab: (AppTab) -> Void
     @ViewBuilder let artwork: (PlayableItem, CGFloat) -> Artwork
 
@@ -75,8 +75,7 @@ struct ListenTabView<Artwork: View>: View {
                             continueCard(
                                 item: item,
                                 state: stateById[item.id],
-                                local: localById[item.id],
-                                book: bookById[item.id]
+                                local: localById[item.id]
                             )
                         }
                     }
@@ -195,21 +194,18 @@ struct ListenTabView<Artwork: View>: View {
 
     // MARK: - Continue Listening Card
 
-    private func continueCard(
-        item: PlayableItem,
-        state: MediaState?,
-        local: LocalMedia?,
-        book: Audiobook?
-    ) -> some View {
+    private func continueCard(item: PlayableItem, state: MediaState?, local: LocalMedia?) -> some View {
         let isActive = session.currentItem?.id == item.id
         let isPlaying = isActive && session.isPlaying
         let storedPosition = state?.positionSeconds ?? 0
         let duration = max(1, item.durationSeconds)
         let storedRemaining = max(0, duration - storedPosition)
+        let canPlay = downloadCenter.canPlay(local)
+        let tint = item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent
 
         return HStack(spacing: 12) {
             Button {
-                session.play(item: item)
+                openMedia(item)
             } label: {
                 HStack(spacing: 12) {
                     artwork(item, 60)
@@ -217,7 +213,7 @@ struct ListenTabView<Artwork: View>: View {
                         HStack(spacing: 6) {
                             Text(item.mediaKind == .audiobook ? "BOOK" : item.subtitle.uppercased())
                                 .font(AppFont.badge)
-                                .foregroundStyle(item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent)
+                                .foregroundStyle(tint)
                                 .lineLimit(1)
                             ListenDownloadBadge(local: local, progressSlot: downloadCenter.progressSlot(for: item.id))
                         }
@@ -231,40 +227,29 @@ struct ListenTabView<Artwork: View>: View {
                             storedPosition: storedPosition,
                             duration: duration,
                             speed: item.effectiveConfig.speed,
-                            tint: item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent
+                            tint: tint
                         )
                     }
                 }
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(isPlaying ? "Pause" : "Resume") \(item.title), \(Formatters.remaining(storedRemaining, rate: item.effectiveConfig.speed))")
+            .accessibilityLabel("\(item.title), \(Formatters.remaining(storedRemaining, rate: item.effectiveConfig.speed))")
+            .accessibilityHint(item.mediaKind == .audiobook ? "Opens book details" : "Opens episode details")
 
-            VStack(spacing: 8) {
-                Button {
-                    session.play(item: item)
-                } label: {
-                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 16, weight: .bold))
-                        .frame(width: 38, height: 38)
-                }
-                .prominentButton(tint: item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent)
-                .buttonBorderShape(.circle)
-                .accessibilityLabel(isPlaying ? "Pause \(item.title)" : "Play \(item.title)")
-
-                if let book {
-                    Button {
-                        onOpenAudiobook(book)
-                    } label: {
-                        Image(systemName: "info.circle")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(Theme.textSecondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Details for \(book.title)")
-                }
+            Button {
+                session.play(item: item)
+            } label: {
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 16, weight: .bold))
+                    .frame(width: 38, height: 38)
             }
+            .prominentButton(tint: tint)
+            .buttonBorderShape(.circle)
+            .disabled(!canPlay)
+            .accessibilityLabel(isPlaying ? "Pause \(item.title)" : "Resume \(item.title)")
         }
+        .unavailable(!canPlay)
         .padding(12)
         .background(Theme.surface, in: .rect(cornerRadius: Theme.cornerRadius))
         .rowSwipeActions(
@@ -281,114 +266,112 @@ struct ListenTabView<Artwork: View>: View {
     // MARK: - Queue & Recent Rows
 
     private func queueRow(item: PlayableItem, state: MediaState?, local: LocalMedia?) -> some View {
+        let remaining = max(0, item.durationSeconds - (state?.positionSeconds ?? 0))
+        return compactRow(item: item, local: local, artworkSize: 46, titleLines: 1, remaining: remaining)
+            .rowSwipeActions(
+                leading: [
+                    SwipeAction(title: "Move to Top", systemImage: "arrow.up.to.line", tint: Theme.accent) {
+                        session.addToQueue(item, playNext: true)
+                    },
+                ],
+                trailing: [
+                    SwipeAction(title: "Remove from Queue", systemImage: "minus.circle", tint: Theme.warning) {
+                        store.modify(Playlist.self, id: Playlist.queueID) {
+                            $0.itemIds.removeAll { $0 == item.id }
+                            $0.updatedAt = .now
+                        }
+                    },
+                ] + trailingActions(for: item, local: local)
+            )
+            .feedback("QueueItem", data: item.title)
+    }
+
+    private func recentEpisodeRow(item: PlayableItem, state: MediaState?, local: LocalMedia?) -> some View {
+        let remaining = max(0, item.durationSeconds - (state?.positionSeconds ?? 0))
+        return compactRow(item: item, local: local, artworkSize: 44, titleLines: 2, remaining: remaining)
+            .rowSwipeActions(
+                leading: [
+                    SwipeAction(title: "Play Next", systemImage: "text.insert", tint: Theme.accent) {
+                        session.addToQueue(item, playNext: true)
+                    },
+                    SwipeAction(title: "Play Last", systemImage: "text.append", tint: Theme.voiceBoost) {
+                        session.addToQueue(item, playNext: false)
+                    },
+                ],
+                trailing: trailingActions(for: item, local: local)
+            )
+            .feedback("RecentEpisode", data: item.title)
+    }
+
+    /// Queue and Recent Episodes rows: the artwork plays, the rest opens details.
+    private func compactRow(
+        item: PlayableItem,
+        local: LocalMedia?,
+        artworkSize: CGFloat,
+        titleLines: Int,
+        remaining: Double
+    ) -> some View {
         let isActive = session.currentItem?.id == item.id
         let isPlaying = isActive && session.isPlaying
-        let remaining = max(0, item.durationSeconds - (state?.positionSeconds ?? 0))
+        let canPlay = downloadCenter.canPlay(local)
 
         return HStack(spacing: 12) {
             Button {
                 session.play(item: item)
             } label: {
+                artwork(item, artworkSize)
+                    .overlay(alignment: .bottomTrailing) { PlayBadge(isPlaying: isPlaying) }
+            }
+            .buttonStyle(.plain)
+            .disabled(!canPlay)
+            .accessibilityHidden(true)
+
+            Button {
+                openMedia(item)
+            } label: {
                 HStack(spacing: 12) {
-                    artwork(item, 46)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(item.title)
                             .font(AppFont.rowTitle)
                             .foregroundStyle(isActive ? Theme.accent : Theme.textPrimary)
-                            .lineLimit(1)
+                            .lineLimit(titleLines)
+                            .multilineTextAlignment(.leading)
                         HStack(spacing: 6) {
                             Text(item.subtitle)
                                 .font(AppFont.rowDetail)
                                 .foregroundStyle(Theme.textSecondary)
                                 .lineLimit(1)
-                            Text("·").foregroundStyle(Theme.textTertiary)
-                            Text(Formatters.remaining(remaining, rate: item.effectiveConfig.speed))
-                                .font(AppFont.rowDetail)
-                                .foregroundStyle(Theme.textSecondary)
+                            if item.durationSeconds > 0 {
+                                Text("·").foregroundStyle(Theme.textTertiary)
+                                Text(Formatters.remaining(remaining, rate: item.effectiveConfig.speed))
+                                    .font(AppFont.rowDetail)
+                                    .foregroundStyle(Theme.textSecondary)
+                            }
                             ListenDownloadBadge(local: local, progressSlot: downloadCenter.progressSlot(for: item.id))
                         }
                     }
                     Spacer(minLength: 0)
-                    Image(systemName: isPlaying ? "waveform" : "play.circle.fill")
-                        .font(.system(size: 22))
-                        .foregroundStyle(Theme.accent)
+                    if isActive {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 18))
+                            .foregroundStyle(Theme.accent)
+                            .symbolEffect(.variableColor.iterative, isActive: isPlaying)
+                    }
                 }
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Play \(item.title)")
         }
+        .unavailable(!canPlay)
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(Theme.surface, in: .rect(cornerRadius: Theme.smallCornerRadius))
-        .rowSwipeActions(
-            leading: [
-                SwipeAction(title: "Move to Top", systemImage: "arrow.up.to.line", tint: Theme.accent) {
-                    session.addToQueue(item, playNext: true)
-                },
-            ],
-            trailing: [
-                SwipeAction(title: "Remove from Queue", systemImage: "minus.circle", tint: Theme.warning) {
-                    store.modify(Playlist.self, id: Playlist.queueID) {
-                        $0.itemIds.removeAll { $0 == item.id }
-                        $0.updatedAt = .now
-                    }
-                },
-            ] + trailingActions(for: item, local: local)
-        )
-        .feedback("QueueItem", data: item.title)
-    }
-
-    private func recentEpisodeRow(item: PlayableItem, state: MediaState?, local: LocalMedia?) -> some View {
-        let isActive = session.currentItem?.id == item.id
-        let remaining = max(0, item.durationSeconds - (state?.positionSeconds ?? 0))
-
-        return Button {
-            session.play(item: item)
-        } label: {
-            HStack(spacing: 12) {
-                artwork(item, 44)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(item.title)
-                        .font(AppFont.rowTitle)
-                        .foregroundStyle(isActive ? Theme.accent : Theme.textPrimary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                    HStack(spacing: 6) {
-                        Text(item.subtitle)
-                            .font(AppFont.rowDetail)
-                            .foregroundStyle(Theme.textSecondary)
-                            .lineLimit(1)
-                        if item.durationSeconds > 0 {
-                            Text("·").foregroundStyle(Theme.textTertiary)
-                            Text(Formatters.remaining(remaining, rate: item.effectiveConfig.speed))
-                                .font(AppFont.rowDetail)
-                                .foregroundStyle(Theme.textSecondary)
-                        }
-                        ListenDownloadBadge(local: local, progressSlot: downloadCenter.progressSlot(for: item.id))
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(Theme.surface, in: .rect(cornerRadius: Theme.smallCornerRadius))
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .rowSwipeActions(
-            leading: [
-                SwipeAction(title: "Play Next", systemImage: "text.insert", tint: Theme.accent) {
-                    session.addToQueue(item, playNext: true)
-                },
-                SwipeAction(title: "Play Last", systemImage: "text.append", tint: Theme.voiceBoost) {
-                    session.addToQueue(item, playNext: false)
-                },
-            ],
-            trailing: trailingActions(for: item, local: local)
-        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
         .accessibilityLabel("\(item.title), \(item.subtitle)")
-        .feedback("RecentEpisode", data: item.title)
+        .accessibilityHint(item.mediaKind == .audiobook ? "Opens book details" : "Opens episode details")
+        .accessibilityAction { openMedia(item) }
+        .accessibilityAction(named: isPlaying ? "Pause" : "Play") { if canPlay { session.play(item: item) } }
     }
 
     // MARK: - Helpers
@@ -408,15 +391,7 @@ struct ListenTabView<Artwork: View>: View {
     private func trailingActions(for item: PlayableItem, local: LocalMedia?) -> [SwipeAction] {
         var actions: [SwipeAction] = [
             SwipeAction(title: "Mark Finished", systemImage: "checkmark.circle", tint: Theme.success) {
-                store.updateMediaState(id: item.id, kind: item.mediaKind) {
-                    $0.isFinished = true
-                    $0.finishedAt = .now
-                    $0.positionSeconds = 0
-                }
-                store.modify(Playlist.self, id: Playlist.queueID) { queue in
-                    queue.itemIds.removeAll { $0 == item.id }
-                    queue.updatedAt = .now
-                }
+                MediaActions.setPlayed(true, id: item.id, kind: item.mediaKind, store: store)
             },
         ]
         if local?.state == .downloaded {
@@ -514,11 +489,6 @@ private struct ListenDownloadBadge: View {
             Text("\(Int((progress * 100).rounded()))%")
                 .font(AppFont.badge)
                 .foregroundStyle(Theme.voiceBoost)
-        } else if local?.state == .downloaded {
-            Image(systemName: "arrow.down.circle.fill")
-                .font(.caption2)
-                .foregroundStyle(Theme.success)
-                .accessibilityLabel("Downloaded")
         } else if local?.state == .queued || local?.state == .downloading {
             Image(systemName: "arrow.down.circle")
                 .font(.caption2)

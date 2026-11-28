@@ -27,6 +27,7 @@ struct PodcastDetailView: View {
     @State private var showingSettings = false
     @State private var showsFullDescription = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openMedia) private var openMedia
 
     init(podcastId: String, actions: PodcastPlaybackActions) {
         self.podcastId = podcastId
@@ -148,6 +149,12 @@ struct PodcastDetailView: View {
         let item = PlayableItem.make(episode: episode, podcast: podcast, state: state, local: local, settings: settings)
         return VStack(spacing: 0) {
             actions.row(item: item, publishedAt: episode.publishedAt, state: state, local: local, prepare: prepare)
+                .environment(\.openMedia, prepare.map { prepare in
+                    OpenMediaAction(tab: openMedia.tab) { item in
+                        openMedia(item)
+                        Task { await prepare() }
+                    }
+                } ?? openMedia)
             Divider().padding(.leading, Theme.margin + 64)
         }
     }

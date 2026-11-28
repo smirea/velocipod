@@ -54,6 +54,60 @@ enum ChapterParser {
         }
     }
 
+    /// Parses a Podcasting 2.0 `<podcast:chapters>` JSON file. Entries marked `"toc": false` are hidden
+    /// markers (artwork or link changes), not chapters a listener navigates.
+    static func parsePodcastChaptersJSON(_ data: Data, totalDurationSeconds: Double) -> [MediaChapter] {
+        struct File: Decodable {
+            struct Entry: Decodable {
+                let startTime: Double
+                let endTime: Double?
+                let title: String?
+                let toc: Bool?
+            }
+            let chapters: [Entry]
+        }
+        guard let file = try? JSONDecoder().decode(File.self, from: data) else { return [] }
+        let entries = file.chapters.filter { $0.toc != false }.sorted { $0.startTime < $1.startTime }
+        return entries.enumerated().map { idx, entry in
+            let nextStart = idx + 1 < entries.count ? entries[idx + 1].startTime : max(totalDurationSeconds, entry.startTime)
+            let title = entry.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return MediaChapter(
+                id: idx,
+                title: title.isEmpty ? "Chapter \(idx + 1)" : title,
+                startSeconds: entry.startTime,
+                endSeconds: max(entry.startTime, entry.endTime ?? nextStart)
+            )
+        }
+    }
+
+    /// Reads chapters from show notes that list one timestamp per line, like `(00:04:31) – Title` or
+    /// `0:04:31 - Title`. Needs at least two lines in ascending order, so a stray time in prose isn't a chapter.
+    static func parseShowNotesTimestamps(_ notes: String, totalDurationSeconds: Double) -> [MediaChapter] {
+        guard let line = try? NSRegularExpression(
+            pattern: #"^[\s•*\-]*[(\[]?(?:(\d{1,2}):)?(\d{1,2}):(\d{2})[)\]]?\s*[-–—:|]?\s*(.+)$"#,
+            options: .anchorsMatchLines
+        ) else { return [] }
+        let ns = notes as NSString
+        var raw: [(start: Double, title: String)] = []
+        for match in line.matches(in: notes, range: NSRange(location: 0, length: ns.length)) {
+            func part(_ i: Int) -> String? {
+                let range = match.range(at: i)
+                return range.location == NSNotFound ? nil : ns.substring(with: range)
+            }
+            let hours = part(1).flatMap(Double.init) ?? 0
+            guard let minutes = part(2).flatMap(Double.init), let seconds = part(3).flatMap(Double.init),
+                  let title = part(4)?.trimmingCharacters(in: .whitespaces), !title.isEmpty else { continue }
+            let start = hours * 3600 + minutes * 60 + seconds
+            guard start > (raw.last?.start ?? -1) else { return [] }
+            raw.append((start, title))
+        }
+        guard raw.count >= 2 else { return [] }
+        return raw.enumerated().map { idx, item in
+            let nextStart = idx + 1 < raw.count ? raw[idx + 1].start : max(totalDurationSeconds, item.start)
+            return MediaChapter(id: idx, title: item.title, startSeconds: item.start, endSeconds: nextStart)
+        }
+    }
+
     /// Parses ID3v2.3 / ID3v2.4 `CHAP` frames from an MP3 header buffer.
     static func parseID3Chapters(from data: Data) -> [MediaChapter] {
         guard data.count >= 10,

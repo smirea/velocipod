@@ -62,6 +62,8 @@ final class DownloadCenter: DownloadCenterProtocol {
     /// Changes only when a download starts, finishes, cancels, or fails — never on progress ticks.
     private(set) var activeDownloadIds: Set<String> = []
     private(set) var onWiFi = true
+    /// Any usable network path. Offline, only downloaded media can play, so lists gray out the rest.
+    private(set) var isOnline = true
     private(set) var lastPlan: StoragePlan?
     private(set) var availableDiskBytes: Int64 = 0
     /// Wired to the player so the playing item is never evicted.
@@ -167,6 +169,18 @@ final class DownloadCenter: DownloadCenterProtocol {
         return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
     }
 
+    /// Debug builds launched with `-forceOffline` behave as if the device had no network, since a simulator
+    /// shares the Mac's connection and can't enter airplane mode.
+    #if DEBUG
+    nonisolated static let forcesOffline = ProcessInfo.processInfo.arguments.contains("-forceOffline")
+    #else
+    nonisolated static let forcesOffline = false
+    #endif
+
+    func canPlay(_ local: LocalMedia?) -> Bool {
+        isOnline || local?.state == .downloaded
+    }
+
     private func prepareDirectories() {
         let fm = FileManager.default
         for dir in [LocalMedia.mediaRootDirectory(), Self.coverDirectory, Self.pdfDirectory, Self.resumeDirectory] {
@@ -181,9 +195,12 @@ final class DownloadCenter: DownloadCenterProtocol {
     private func startPathMonitor() {
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
-            let wifi = path.status == .satisfied && !path.isExpensive
+            let online = path.status == .satisfied && !Self.forcesOffline
+            let wifi = online && !path.isExpensive
             Task { @MainActor in
-                guard let self, self.onWiFi != wifi else { return }
+                guard let self else { return }
+                if self.isOnline != online { self.isOnline = online }
+                guard self.onWiFi != wifi else { return }
                 self.onWiFi = wifi
                 if wifi { await self.runStorageMaintenance() }
             }
