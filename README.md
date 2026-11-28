@@ -27,6 +27,11 @@ bun run audiobooks import ~/Downloads/audiobooks --env prod
 bun run audiobooks add /path/to/book.m4b --env prod
 ```
 
+## Deploying
+
+- **Worker**: A push to `master` deploys to `https://velocipod.stf.lol` after CI passes; `bun run deploy` deploys from this Mac.
+- **TestFlight**: A push to `master` touching `app-ios/` uploads a Release build to TestFlight via `.github/workflows/testflight.yml` (10-minute debounce; `gh workflow run testflight.yml` runs immediately). `bun run testflight` archives and uploads from this Mac (`bun run testflight --export-only` writes `app-ios/DerivedData/archive/export/App.ipa`).
+
 ## Docs
 
 - [AGENTS.md](AGENTS.md) — product rules, monorepo layout, workflow, and testing.

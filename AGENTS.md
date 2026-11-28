@@ -32,7 +32,14 @@
 - `bun run audiobooks import ~/Downloads/audiobooks --env local --only <asin-or-title>` — ingest books into local dev (or `--env prod` for Cloudflare R2 + prod sync space).
 - `bun run generate` — regenerate `app-ios/Sources/Core/Sync/Generated/SyncSchema.swift`.
 - `bun run lint:ci && bun run typecheck && bun run test && bun run build` — full TypeScript + Wrangler dry-run checks.
-- `bun run secrets:push | secrets:github | secrets:check | env:ios` — sync `env-manager` `prod` values to Worker, GitHub Actions, and Release iOS xcconfig.
+- `bun run secrets:push | secrets:github | secrets:check | env:ios | deploy | testflight` — sync `env-manager` `prod` values to Worker, GitHub Actions, and Release iOS xcconfig, deploy the Worker, or archive & upload a TestFlight build (`--export-only` stops at `app-ios/DerivedData/archive/export/App.ipa`).
+
+# TestFlight
+
+- `.github/workflows/testflight.yml` archives Release on the `xcode-27` runner and uploads to App Store Connect on every push to `master` touching `app-ios/**`, `scripts/secrets.ts`, or the workflow (10-minute debounce on push; `gh workflow run testflight.yml` runs immediately). The internal group `me` has access to all builds.
+- `app-ios/scripts/archive` archives Release unsigned (`CODE_SIGNING_ALLOWED=NO`), expands `$(AppIdentifierPrefix)` in `Config/App.entitlements`, ad-hoc signs `App.app` to preserve `keychain-access-groups`, and signs/uploads in `xcodebuild -exportArchive` with the App Store Connect API key (`ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY_B64` in `env-manager` `prod`).
+- Build numbers use UTC `year.MMdd.HHmmss`; raise `MARKETING_VERSION` in `app-ios/Config/Base.xcconfig` only for a new version.
+- App Store Connect rejects builds using undeclared required-reason APIs: keep `app-ios/Sources/App/PrivacyInfo.xcprivacy` updated whenever adding calls to `UserDefaults`, disk space, file timestamps, or boot time.
 
 # Logic and Tests
 

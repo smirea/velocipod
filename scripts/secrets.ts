@@ -1,23 +1,29 @@
 /**
- * Bridge from env-manager project `velocipod` to Cloudflare Worker secrets, GitHub Actions secrets,
- * and Release iOS xcconfig (`app-ios/Config/Env.xcconfig`). Never prints secret values.
+ * The one bridge from env-manager project `velocipod` to Cloudflare Worker secrets, GitHub Actions secrets,
+ * Release iOS build settings (`app-ios/Config/Env.xcconfig`), and TestFlight uploads. Never prints secret values.
  *
- *   bun scripts/secrets.ts push    push Worker secrets from env-manager prod
- *   bun scripts/secrets.ts github  sync CI deploy secrets to GitHub Actions
- *   bun scripts/secrets.ts check   detect drift between env-manager prod, Worker, and GitHub
- *   bun scripts/secrets.ts verify  CI pre-deploy check: Worker has every required secret
- *   bun scripts/secrets.ts ios     write prod API_URL & OWNER_TOKEN to app-ios/Config/Env.xcconfig
+ *   bun scripts/secrets.ts push                     push Worker secrets from env-manager prod
+ *   bun scripts/secrets.ts deploy                   wrangler deploy with prod's Cloudflare credentials
+ *   bun scripts/secrets.ts github                   sync deploy, TestFlight, and Release iOS secrets to GitHub Actions
+ *   bun scripts/secrets.ts check                    detect drift between env-manager prod, Worker, and GitHub
+ *   bun scripts/secrets.ts verify                   CI pre-deploy check: Worker has every required secret (no AWS)
+ *   bun scripts/secrets.ts ios                      write prod PRODUCTION_API_URL & PRODUCTION_OWNER_TOKEN to app-ios/Config/Env.xcconfig
+ *   bun scripts/secrets.ts testflight [--export-only]
+ *                                                   run app-ios/scripts/archive with prod's App Store Connect key
  */
 import { spawnSync } from "node:child_process";
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { OPTIONAL_WORKER_SECRETS, REQUIRED_IN_PRODUCTION } from "../server/src/config";
 import { readEnv, type Values } from "./lib";
 
 const REPO = "smirea/velocipod";
 const WORKER_SECRETS = REQUIRED_IN_PRODUCTION;
 const CLOUDFLARE_SECRETS = ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"] as const;
-const IOS_RELEASE_SETTINGS = ["API_URL", "OWNER_TOKEN", "PROCRASTIMATE_PROJECT_ID"] as const;
-const GITHUB_SECRETS = [...CLOUDFLARE_SECRETS] as const;
+const IOS_SETTINGS = ["API_URL", "OWNER_TOKEN"] as const;
+const TESTFLIGHT_SECRETS = ["ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_PRIVATE_KEY_B64"] as const;
+const GITHUB_SECRETS = [...CLOUDFLARE_SECRETS, ...TESTFLIGHT_SECRETS, ...IOS_SETTINGS] as const;
 const IOS_CONFIG_PATH = new URL("../app-ios/Config/Env.xcconfig", import.meta.url).pathname;
 
 function requireValues(values: Values, names: readonly string[], env: string): Values {
@@ -26,15 +32,18 @@ function requireValues(values: Values, names: readonly string[], env: string): V
   return Object.fromEntries(names.map((name) => [name, values[name]!]));
 }
 
-function run(command: string[], options: { stdin?: string; env?: Values } = {}): string {
+function run(
+  command: string[],
+  options: { stdin?: string; env?: Values; inherit?: boolean } = {},
+): string {
   const result = spawnSync(command[0]!, command.slice(1), {
     input: options.stdin,
     encoding: "utf8",
-    stdio: ["pipe", "pipe", "inherit"],
+    stdio: options.inherit ? "inherit" : ["pipe", "pipe", "inherit"],
     env: { ...process.env, ...options.env },
   });
   if (result.status !== 0) throw new Error(`${command.slice(0, 3).join(" ")} failed`);
-  return result.stdout;
+  return result.stdout ?? "";
 }
 
 function workerSecretNames(cloudflare: Values): Set<string> {
@@ -57,6 +66,13 @@ function push() {
     env: requireValues(values, CLOUDFLARE_SECRETS, "prod"),
   });
   console.log(`Pushed to Worker: ${Object.keys(secrets).join(", ")}`);
+}
+
+function deploy() {
+  run(["bunx", "wrangler", "deploy"], {
+    env: requireValues(readEnv("prod"), CLOUDFLARE_SECRETS, "prod"),
+    inherit: true,
+  });
 }
 
 function github() {
@@ -105,27 +121,49 @@ function verify() {
 }
 
 function ios() {
-  const fromProcess = IOS_RELEASE_SETTINGS.every((name) => process.env[name]);
-  const settings = requireValues(
-    fromProcess ? (process.env as Values) : readEnv("prod"),
-    IOS_RELEASE_SETTINGS,
-    "prod",
-  );
+  // Bun loads the schema's development API_URL from `.env` into local processes, so only CI's environment counts.
+  const settings = process.env.GITHUB_ACTIONS
+    ? requireValues(process.env as Values, IOS_SETTINGS, "the workflow")
+    : requireValues(readEnv("prod"), IOS_SETTINGS, "prod");
+  // `$()` keeps an xcconfig from reading `//` as the start of a comment.
   const lines = Object.entries(settings).map(
-    ([name, value]) => `${name}[config=Release] = ${value.replaceAll("//", "/$()/")}`,
+    ([name, value]) => `PRODUCTION_${name} = ${value.replaceAll("//", "/$()/")}`,
   );
   writeFileSync(
     IOS_CONFIG_PATH,
     `// Generated by bun run env:ios from env-manager prod. Do not edit.\n${lines.join("\n")}\n`,
   );
   chmodSync(IOS_CONFIG_PATH, 0o600);
-  console.log(`Wrote ${Object.keys(settings).join(", ")} for Release to app-ios/Config/Env.xcconfig`);
+  console.log(`Wrote ${Object.keys(settings).join(", ")} from prod to app-ios/Config/Env.xcconfig`);
 }
 
-const commands: Record<string, () => unknown> = { push, github, check, verify, ios };
-const command = commands[process.argv[2] ?? ""];
-if (!command) {
+function testflight() {
+  const { ASC_PRIVATE_KEY_B64, ...key } = requireValues(readEnv("prod"), TESTFLIGHT_SECRETS, "prod");
+  const directory = mkdtempSync(join(tmpdir(), "velocipod-asc-"));
+  const path = join(directory, "AuthKey.p8");
+  try {
+    writeFileSync(path, Buffer.from(ASC_PRIVATE_KEY_B64!, "base64"), { mode: 0o600 });
+    run([new URL("../app-ios/scripts/archive", import.meta.url).pathname, ...process.argv.slice(3)], {
+      env: { ...key, ASC_KEY_PATH: path },
+      inherit: true,
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+const commands: Record<string, () => unknown> = {
+  push,
+  deploy,
+  github,
+  check,
+  verify,
+  ios,
+  testflight,
+};
+const cmd = commands[process.argv[2] ?? ""];
+if (!cmd) {
   console.error(`Usage: bun scripts/secrets.ts <${Object.keys(commands).join("|")}>`);
   process.exit(1);
 }
-await command();
+await cmd();

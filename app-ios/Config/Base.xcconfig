@@ -1,7 +1,18 @@
 // Worktree local values written by `env-manager gen --local`. Optional so CI resolves from env.
 #include? "LocalSecrets.xcconfig"
-// Release values from env-manager prod, written by `bun run env:ios`.
+// PRODUCTION_API_URL and PRODUCTION_OWNER_TOKEN from env-manager prod, written by `bun run env:ios`.
 #include? "Env.xcconfig"
 
-// Matches DEV_OWNER_TOKEN in server/src/config.ts for local development.
-OWNER_TOKEN[config=Debug] = insecure-local-dev-owner-token
+// Matches DEV_OWNER_TOKEN in server/src/config.ts, which every local server accepts.
+OWNER_TOKEN = insecure-local-dev-owner-token
+
+// A device cannot reach this Mac's local server, and a Release build is the owner's own install, so both sync with
+// production. Simulator Debug builds keep the local server.
+API_URL[sdk=iphoneos*] = $(PRODUCTION_API_URL)
+OWNER_TOKEN[sdk=iphoneos*] = $(PRODUCTION_OWNER_TOKEN)
+API_URL[config=Release] = $(PRODUCTION_API_URL)
+OWNER_TOKEN[config=Release] = $(PRODUCTION_OWNER_TOKEN)
+
+// Raise MARKETING_VERSION only for a new version; app-ios/scripts/archive sets the build number.
+MARKETING_VERSION = 1.0
+CURRENT_PROJECT_VERSION = 1

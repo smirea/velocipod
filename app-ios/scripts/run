@@ -352,6 +352,12 @@ async function main() {
     }
   }
   if (values.headless && target.kind === "simulator") await ensureServer();
+  if (!existsSync(join(root, "Config/LocalSecrets.xcconfig"))) {
+    await command(["bun", "run", "--cwd", repo, "env:generate"]);
+  }
+  if (target.kind === "device" && !existsSync(join(root, "Config/Env.xcconfig"))) {
+    await command(["bun", "run", "--cwd", repo, "env:ios"]);
+  }
   const projects = readdirSync(root).filter((file) => file.endsWith(".xcodeproj"));
   if (projects.length !== 1) throw new Error("Expected one Xcode project in app-ios/.");
   const project = projects[0]!;

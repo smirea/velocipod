@@ -20,6 +20,8 @@
     "secrets:push": "bun scripts/secrets.ts push",
     "secrets:github": "bun scripts/secrets.ts github",
     "secrets:check": "bun scripts/secrets.ts check",
+    "deploy": "bun scripts/secrets.ts deploy",
+    "testflight": "bun scripts/secrets.ts testflight",
     "audiobooks": "bun scripts/audiobooks.ts"
   },
   "dependencies": {
