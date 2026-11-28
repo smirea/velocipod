@@ -40,3 +40,6 @@ xcuserdata/
 # other
 .DS_Store
 snapshot-fallback.png
+
+# task-orchestrator session files
+.orchestrator
