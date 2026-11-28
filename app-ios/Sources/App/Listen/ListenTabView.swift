@@ -228,6 +228,7 @@ struct ListenTabView<Artwork: View>: View {
                             .lineLimit(1)
                         ProgressView(value: progress)
                             .tint(item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent)
+                            .accessibilityHidden(true)
                         HStack {
                             Text(Formatters.remaining(remaining, rate: item.effectiveConfig.speed))
                                 .font(AppFont.rowDetail)

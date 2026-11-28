@@ -543,58 +543,62 @@ final class PlayerSession {
     }
 
     private func configureRemoteCommands() {
+        Self.installRemoteCommands(session: self)
+    }
+
+    nonisolated private static func installRemoteCommands(session: PlayerSession) {
         let cc = MPRemoteCommandCenter.shared()
         cc.playCommand.isEnabled = true
-        cc.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.resumePlayback() }
+        cc.playCommand.addTarget { [weak session] _ in
+            Task { @MainActor in session?.resumePlayback() }
             return .success
         }
         cc.pauseCommand.isEnabled = true
-        cc.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.pause() }
+        cc.pauseCommand.addTarget { [weak session] _ in
+            Task { @MainActor in session?.pause() }
             return .success
         }
         cc.togglePlayPauseCommand.isEnabled = true
-        cc.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.togglePlayPause() }
+        cc.togglePlayPauseCommand.addTarget { [weak session] _ in
+            Task { @MainActor in session?.togglePlayPause() }
             return .success
         }
         cc.skipBackwardCommand.isEnabled = true
         cc.skipBackwardCommand.preferredIntervals = [15]
-        cc.skipBackwardCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.skipBackward() }
+        cc.skipBackwardCommand.addTarget { [weak session] _ in
+            Task { @MainActor in session?.skipBackward() }
             return .success
         }
         cc.skipForwardCommand.isEnabled = true
         cc.skipForwardCommand.preferredIntervals = [30]
-        cc.skipForwardCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.skipForward() }
+        cc.skipForwardCommand.addTarget { [weak session] _ in
+            Task { @MainActor in session?.skipForward() }
             return .success
         }
         cc.changePlaybackPositionCommand.isEnabled = true
-        cc.changePlaybackPositionCommand.addTarget { [weak self] event in
+        cc.changePlaybackPositionCommand.addTarget { [weak session] event in
             guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             let target = event.positionTime
             Task { @MainActor in
-                guard let self, let item = self.currentItem else { return }
-                let settings = (try? self.store.readBlocking { try AppSettings.current.fetch($0) }) ?? AppSettings()
+                guard let session, let item = session.currentItem else { return }
+                let settings = (try? session.store.readBlocking { try AppSettings.current.fetch($0) }) ?? AppSettings()
                 if item.isLongFormAudiobook && settings.playback.lockScreenChapterScrubbing,
-                   let chapter = self.activeChapter {
-                    self.seek(to: chapter.startSeconds + target, recordUndo: true)
+                   let chapter = session.activeChapter {
+                    session.seek(to: chapter.startSeconds + target, recordUndo: true)
                 } else {
-                    self.seek(to: target, recordUndo: true)
+                    session.seek(to: target, recordUndo: true)
                 }
             }
             return .success
         }
         cc.nextTrackCommand.isEnabled = true
-        cc.nextTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.nextChapter() }
+        cc.nextTrackCommand.addTarget { [weak session] _ in
+            Task { @MainActor in session?.nextChapter() }
             return .success
         }
         cc.previousTrackCommand.isEnabled = true
-        cc.previousTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.previousChapter() }
+        cc.previousTrackCommand.addTarget { [weak session] _ in
+            Task { @MainActor in session?.previousChapter() }
             return .success
         }
     }
@@ -632,9 +636,12 @@ final class PlayerSession {
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = snapshot.currentTimeSeconds
         }
         if let cached = artworkImageCache, cached.id == item.id {
-            let image = cached.image
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            info[MPMediaItemPropertyArtwork] = Self.makeArtwork(cached.image)
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    nonisolated private static func makeArtwork(_ image: UIImage) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: image.size) { _ in image }
     }
 }
