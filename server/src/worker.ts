@@ -10,6 +10,7 @@ import { backup } from "./backup";
 import { parseConfig, type Config, type Settings } from "./config";
 import { errorResponse } from "./http";
 import { mediaRoute } from "./media";
+import { handlePodcasts } from "./podcasts/service";
 import { createSpaceApi } from "./space-api";
 
 const ALARM_INTERVAL_MS = 30 * 60_000;
@@ -38,7 +39,7 @@ class OwnerSpace extends SpaceObject<Env> {
         }
       }
     };
-    this.spaceApi = createSpaceApi({ space: this.space, driver: this.driver, publish });
+    this.spaceApi = createSpaceApi({ space: this.space, driver: this.driver, publish, podcasts: handlePodcasts });
   }
 
   private async ensureAlarmScheduled() {

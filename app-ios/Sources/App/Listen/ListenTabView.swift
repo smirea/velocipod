@@ -27,19 +27,34 @@ struct ListenTabView<Artwork: View>: View {
 
         let continueItems = buildContinueItems(
             stateById: stateById,
+            localById: localById,
             bookById: bookById,
             episodeById: episodeById,
             podcastById: podcastById
         )
         let queuePlaylist = playlists.first(where: { $0.id == Playlist.queueID })
-        let queueItems: [PlayableItem] = (queuePlaylist?.itemIds ?? []).compactMap { id in
-            buildPlayable(id: id, bookById: bookById, episodeById: episodeById, podcastById: podcastById, stateById: stateById)
-        }
+        let queueItems: [PlayableItem] = queuePlaylist.map {
+            SmartPlaylistResolver.resolve(
+                playlist: $0,
+                podcasts: podcasts,
+                episodes: episodes,
+                audiobooks: audiobooks,
+                states: stateById,
+                localMedia: localById,
+                settings: settings
+            )
+        } ?? []
         let recentUnplayedEpisodes: [PlayableItem] = episodes
             .filter { !(stateById[$0.id]?.isFinished ?? false) && !(stateById[$0.id]?.isArchived ?? false) }
             .prefix(8)
-            .compactMap { ep in
-                buildEpisodePlayable(ep, podcast: podcastById[ep.podcastId], state: stateById[ep.id])
+            .map { ep in
+                PlayableItem.make(
+                    episode: ep,
+                    podcast: podcastById[ep.podcastId],
+                    state: stateById[ep.id],
+                    local: localById[ep.id],
+                    settings: settings
+                )
             }
 
         ScrollView {
@@ -465,34 +480,20 @@ struct ListenTabView<Artwork: View>: View {
         stateById: [String: MediaState],
         localById: [String: LocalMedia]
     ) -> Int {
-        if playlist.kind == .queue {
-            return playlist.itemIds.count
-        }
-        let rules = playlist.rules
-        let included = Set(rules.includedPodcastIds)
-        let excluded = Set(rules.excludedPodcastIds)
-        var total = episodes.count { ep in
-            if !included.isEmpty && !included.contains(ep.podcastId) { return false }
-            if excluded.contains(ep.podcastId) { return false }
-            let state = stateById[ep.id]
-            if rules.unplayedOnly && (state?.isFinished ?? false) { return false }
-            if state?.isArchived == true { return false }
-            if rules.downloadedOnly && localById[ep.id]?.state != .downloaded { return false }
-            return true
-        }
-        if rules.includeAudiobooks {
-            total += audiobooks.count { book in
-                let state = stateById[book.id]
-                if rules.unplayedOnly && (state?.isFinished ?? false) { return false }
-                if rules.downloadedOnly && localById[book.id]?.state != .downloaded { return false }
-                return true
-            }
-        }
-        return total
+        SmartPlaylistResolver.resolve(
+            playlist: playlist,
+            podcasts: podcasts,
+            episodes: episodes,
+            audiobooks: audiobooks,
+            states: stateById,
+            localMedia: localById,
+            settings: settings
+        ).count
     }
 
     private func buildContinueItems(
         stateById: [String: MediaState],
+        localById: [String: LocalMedia],
         bookById: [String: Audiobook],
         episodeById: [String: Episode],
         podcastById: [String: Podcast]
@@ -508,72 +509,19 @@ struct ListenTabView<Artwork: View>: View {
         }
 
         return ids.prefix(8).compactMap { id in
-            buildPlayable(id: id, bookById: bookById, episodeById: episodeById, podcastById: podcastById, stateById: stateById)
+            if let book = bookById[id] {
+                return .make(audiobook: book, state: stateById[book.id], local: localById[book.id], settings: settings)
+            }
+            if let ep = episodeById[id] {
+                return .make(
+                    episode: ep,
+                    podcast: podcastById[ep.podcastId],
+                    state: stateById[ep.id],
+                    local: localById[ep.id],
+                    settings: settings
+                )
+            }
+            return nil
         }
-    }
-
-    private func buildPlayable(
-        id: String,
-        bookById: [String: Audiobook],
-        episodeById: [String: Episode],
-        podcastById: [String: Podcast],
-        stateById: [String: MediaState]
-    ) -> PlayableItem? {
-        if let book = bookById[id] {
-            let state = stateById[book.id]
-            return PlayableItem(
-                id: book.id,
-                mediaKind: .audiobook,
-                title: book.title,
-                subtitle: book.primarySeries ?? book.primaryAuthor,
-                author: book.primaryAuthor,
-                podcastId: nil,
-                durationSeconds: book.durationSeconds,
-                sampleRateHz: book.sampleRateHz,
-                integratedLufs: book.integratedLufs,
-                chapters: book.chapters,
-                skipSegments: [],
-                mediaKey: book.audioKey,
-                remoteAudioURL: nil,
-                coverKey: book.coverKey,
-                artworkURL: nil,
-                pdfKey: book.pdfKey,
-                summary: book.description,
-                audioSizeBytes: book.audioSizeBytes,
-                initialPositionSeconds: state?.positionSeconds ?? 0,
-                effectiveConfig: settings.effectiveConfig(for: book, state: state),
-                allowsCellular: settings.allowsCellular(override: state?.overrides.cellularOverride ?? .inherit)
-            )
-        }
-        if let ep = episodeById[id] {
-            return buildEpisodePlayable(ep, podcast: podcastById[ep.podcastId], state: stateById[ep.id])
-        }
-        return nil
-    }
-
-    private func buildEpisodePlayable(_ ep: Episode, podcast: Podcast?, state: MediaState?) -> PlayableItem {
-        PlayableItem(
-            id: ep.id,
-            mediaKind: .episode,
-            title: ep.title,
-            subtitle: podcast?.title ?? "Podcast",
-            author: podcast?.author ?? "",
-            podcastId: ep.podcastId,
-            durationSeconds: ep.durationSeconds,
-            sampleRateHz: 44100,
-            integratedLufs: nil,
-            chapters: [],
-            skipSegments: [],
-            mediaKey: nil,
-            remoteAudioURL: URL(string: ep.audioUrl),
-            coverKey: nil,
-            artworkURL: (ep.artworkUrl ?? podcast?.artworkUrl).flatMap(URL.init(string:)),
-            pdfKey: nil,
-            summary: ep.summary,
-            audioSizeBytes: ep.audioSizeBytes,
-            initialPositionSeconds: state?.positionSeconds ?? 0,
-            effectiveConfig: settings.effectiveConfig(for: podcast, state: state),
-            allowsCellular: settings.allowsCellular(podcast: podcast, state: state)
-        )
     }
 }

@@ -490,56 +490,13 @@ final class PlayerSession {
         try? await store.read { db in
             let settings = (try? AppSettings.current.fetch(db)) ?? AppSettings()
             let state = try? MediaState.fetchOne(db, key: mediaId)
+            let local = try? LocalMedia.fetchOne(db, key: mediaId)
             if let book = try? Audiobook.fetchOne(db, key: mediaId) {
-                return PlayableItem(
-                    id: book.id,
-                    mediaKind: .audiobook,
-                    title: book.title,
-                    subtitle: book.primarySeries ?? book.primaryAuthor,
-                    author: book.primaryAuthor,
-                    podcastId: nil,
-                    durationSeconds: book.durationSeconds,
-                    sampleRateHz: book.sampleRateHz,
-                    integratedLufs: book.integratedLufs,
-                    chapters: book.chapters,
-                    skipSegments: [],
-                    mediaKey: book.audioKey,
-                    remoteAudioURL: nil,
-                    coverKey: book.coverKey,
-                    artworkURL: nil,
-                    pdfKey: book.pdfKey,
-                    summary: book.description,
-                    audioSizeBytes: book.audioSizeBytes,
-                    initialPositionSeconds: state?.positionSeconds ?? 0,
-                    effectiveConfig: settings.effectiveConfig(for: book, state: state),
-                    allowsCellular: settings.allowsCellular(override: state?.overrides.cellularOverride ?? .inherit)
-                )
+                return .make(audiobook: book, state: state, local: local, settings: settings)
             }
             if let ep = try? Episode.fetchOne(db, key: mediaId) {
                 let podcast = try? Podcast.fetchOne(db, key: ep.podcastId)
-                return PlayableItem(
-                    id: ep.id,
-                    mediaKind: .episode,
-                    title: ep.title,
-                    subtitle: podcast?.title ?? "Podcast",
-                    author: podcast?.author ?? "",
-                    podcastId: ep.podcastId,
-                    durationSeconds: ep.durationSeconds,
-                    sampleRateHz: 44100,
-                    integratedLufs: nil,
-                    chapters: [],
-                    skipSegments: [],
-                    mediaKey: nil,
-                    remoteAudioURL: URL(string: ep.audioUrl),
-                    coverKey: nil,
-                    artworkURL: (ep.artworkUrl ?? podcast?.artworkUrl).flatMap(URL.init(string:)),
-                    pdfKey: nil,
-                    summary: ep.summary,
-                    audioSizeBytes: ep.audioSizeBytes,
-                    initialPositionSeconds: state?.positionSeconds ?? 0,
-                    effectiveConfig: settings.effectiveConfig(for: podcast, state: state),
-                    allowsCellular: settings.allowsCellular(podcast: podcast, state: state)
-                )
+                return .make(episode: ep, podcast: podcast, state: state, local: local, settings: settings)
             }
             return nil
         }

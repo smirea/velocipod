@@ -215,7 +215,22 @@ enum StoragePlanner {
         let diskCap = usedBytes + max(0, input.availableDiskBytes - input.settings.freeSpaceFloorBytes)
         let cap = min(input.settings.budgetBytes ?? .max, diskCap)
 
-        // Retention: Overcast-style per-show rules, applied whether or not space is tight.
+        // Retention: delegate podcast keep-limit, auto-delete, and auto-download rules to PodcastRetentionPlanner
+        // so there is a single source of truth. Orphans stay until space is needed to avoid mid-snapshot wipes.
+        var protectedIds = Set(input.queueItemIds)
+        if let active = input.activeMediaId { protectedIds.insert(active) }
+        let retention = PodcastRetentionPlanner.plan(
+            podcasts: input.podcasts,
+            episodes: input.episodes,
+            states: input.states,
+            localMedia: input.localMedia,
+            settings: input.podcastSettings,
+            protectedIds: protectedIds,
+            now: input.now
+        )
+        let retentionDeletions = Set(retention.deletions)
+        let retentionAutoDownloads = Set(retention.downloads)
+
         var evictions: [StorageEviction] = []
         var evictedIds: Set<String> = []
         func evict(_ local: LocalMedia, _ reason: StorageEviction.Reason) {
@@ -226,18 +241,15 @@ enum StoragePlanner {
             evictedIds.insert(local.mediaId)
         }
 
-        let window = keepWindows(input, podcastsById: podcastsById)
         for local in downloaded.sorted(by: { rank($0.mediaId) < rank($1.mediaId) }) {
             let r = rank(local.mediaId)
-            guard !r.isProtected else { continue }
+            guard !r.isProtected, retentionDeletions.contains(local.mediaId) else { continue }
             // A row without a catalog item (e.g. mid-snapshot sync) stays until space is actually needed.
             guard let item = items[local.mediaId] else { continue }
-            guard item.kind == .episode, r.queueScore == 0, item.podcast?.isSubscribed == true else { continue }
-            if r.isFinished, let state = item.state {
-                if isPastAutoDelete(state: state, podcast: item.podcast, input: input) { evict(local, .played) }
-            } else if !r.isEngaged, !window.kept.contains(item.id) {
-                evict(local, .keepLimit)
-            }
+            let reason: StorageEviction.Reason = (item.state?.isFinished == true || item.state?.isArchived == true)
+                ? .played
+                : .keepLimit
+            evict(local, reason)
         }
 
         var committed = usedBytes + reservedBytes - evictions.reduce(0) { $0 + $1.sizeBytes }
@@ -276,7 +288,7 @@ enum StoragePlanner {
                 reason = .inProgress
             } else if r.queueScore > 0 {
                 reason = .queued
-            } else if window.autoDownload.contains(item.id) {
+            } else if retentionAutoDownloads.contains(item.id) {
                 reason = .autoDownload
             } else {
                 continue
@@ -318,38 +330,5 @@ enum StoragePlanner {
             effectiveBudgetBytes: cap,
             pinnedExceedsBudget: pinnedExceedsBudget
         )
-    }
-
-    /// Latest `N` unplayed episodes per subscribed show (`N` = per-show keep limit or the global default);
-    /// `autoDownload` narrows that to shows with auto-download on.
-    private static func keepWindows(
-        _ input: StoragePlannerInput, podcastsById: [String: Podcast]
-    ) -> (kept: Set<String>, autoDownload: Set<String>) {
-        var kept: Set<String> = []
-        var autoDownload: Set<String> = []
-        for (podcastId, episodes) in Dictionary(grouping: input.episodes, by: \.podcastId) {
-            guard let podcast = podcastsById[podcastId], podcast.isSubscribed else { continue }
-            let limit = podcast.overrides.keepLimit ?? input.podcastSettings.defaultKeepLimit
-            let unplayed = episodes
-                .filter { !(input.states[$0.id]?.isFinished ?? false) }
-                .sorted { ($0.publishedAt, $0.id) > ($1.publishedAt, $1.id) }
-            let window = Set((limit == .all ? unplayed[...] : unplayed.prefix(limit.rawValue)).map(\.id))
-            kept.formUnion(window)
-            if podcast.overrides.autoDownload ?? input.podcastSettings.autoDownloadNewEpisodes {
-                autoDownload.formUnion(window)
-            }
-        }
-        return (kept, autoDownload)
-    }
-
-    private static func isPastAutoDelete(state: MediaState, podcast: Podcast?, input: StoragePlannerInput) -> Bool {
-        switch podcast?.overrides.autoDeletePlayed ?? input.podcastSettings.defaultAutoDelete {
-        case .immediately:
-            true
-        case .after24Hours:
-            (state.finishedAt ?? state.updatedAt).addingTimeInterval(24 * 3600) <= input.now
-        case .manual:
-            false
-        }
     }
 }

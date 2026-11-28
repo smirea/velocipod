@@ -10,6 +10,7 @@ import env from "./env";
 import { errorResponse } from "./http";
 import { localBucket } from "./local-bucket";
 import { mediaRoute } from "./media";
+import { handlePodcasts } from "./podcasts/service";
 import { createSpaceApi } from "./space-api";
 
 const config = parseConfig(env);
@@ -21,7 +22,7 @@ space.migrate();
 
 const mediaBucket = localBucket(`${DATA_FILE}.media`);
 const publish = (head: number) => server.publish("live", JSON.stringify({ head }));
-const spaceApi = createSpaceApi({ space, driver, publish });
+const spaceApi = createSpaceApi({ space, driver, publish, podcasts: handlePodcasts });
 
 const server = Bun.serve({
   development: config.environment === "development",

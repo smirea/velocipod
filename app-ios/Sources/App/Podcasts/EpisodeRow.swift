@@ -30,6 +30,7 @@ struct PodcastArtwork: View {
 /// pill (download progress, downloaded, playing), and swipe actions for Play Next, played and downloads.
 struct EpisodeRow: View {
     @Environment(LocalStore.self) private var store
+    @Environment(DownloadCenter.self) private var downloadCenter
 
     let item: PlayableItem
     let publishedAt: Date?
@@ -51,7 +52,14 @@ struct EpisodeRow: View {
     var body: some View {
         Button(action: onPlay) {
             HStack(alignment: .top, spacing: 12) {
-                PodcastArtwork(url: item.artworkURL, placeholder: item.mediaKind == .audiobook ? "book.closed" : "dot.radiowaves.left.and.right")
+                CoverArtworkView(
+                    key: item.coverKey ?? item.artworkURL?.absoluteString,
+                    downloadCenter: downloadCenter,
+                    cornerRadius: Theme.tinyCornerRadius,
+                    placeholderSymbol: item.mediaKind == .audiobook ? "book.closed.fill" : "dot.radiowaves.left.and.right",
+                    tint: item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent
+                )
+                .frame(width: 52, height: 52)
                 VStack(alignment: .leading, spacing: 4) {
                     if showsPodcastTitle {
                         Text(item.subtitle)
