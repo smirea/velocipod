@@ -1,0 +1,553 @@
+import Feedback
+import SwiftUI
+
+enum AudiobookFilter: String, CaseIterable, Identifiable {
+    case inProgress
+    case downloaded
+    case all
+    case unstarted
+    case finished
+    case series
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .inProgress: "In Progress"
+        case .downloaded: "Downloaded"
+        case .all: "All"
+        case .unstarted: "Unstarted"
+        case .finished: "Finished"
+        case .series: "Series"
+        }
+    }
+
+    func includes(_ entry: AudiobookEntry) -> Bool {
+        switch self {
+        case .inProgress: entry.isInProgress
+        case .downloaded: entry.isDownloaded
+        case .all: true
+        case .unstarted: entry.isUnstarted
+        case .finished: entry.isFinished
+        case .series: !entry.book.series.isEmpty
+        }
+    }
+}
+
+enum AudiobookLayout: String {
+    case list
+    case grid
+}
+
+struct AudiobookRoute: Hashable {
+    let id: String
+}
+
+struct StorageRoute: Hashable {}
+
+/// `"A Song of Ice and Fire #2"` → name + position, so series sort by reading order.
+struct SeriesTag: Hashable {
+    let name: String
+    let position: Double?
+
+    init(_ raw: String) {
+        if let hash = raw.lastIndex(of: "#"), let number = Double(raw[raw.index(after: hash)...].trimmingCharacters(in: .whitespaces)) {
+            name = raw[..<hash].trimmingCharacters(in: .whitespaces)
+            position = number
+        } else {
+            name = raw.trimmingCharacters(in: .whitespaces)
+            position = nil
+        }
+    }
+
+    var positionLabel: String? {
+        guard let position else { return nil }
+        return position == position.rounded() ? "#\(Int(position))" : "#\(position.formatted())"
+    }
+}
+
+struct AudiobooksTabView: View {
+    let onPlay: (PlayableItem) -> Void
+    let onQueueNext: (PlayableItem) -> Void
+    let downloadCenter: DownloadCenter
+    let activeMediaId: String?
+    let isPlaying: Bool
+    /// Jump inside a book (chapters, bookmarks). Defaults to `onPlay` with a start position.
+    var onPlayFrom: ((PlayableItem, Double) -> Void)?
+
+    @Environment(LocalStore.self) private var store
+    @Observe(AudiobookEntry.all) private var entries
+    @Observe(AppSettings.current) private var settings
+
+    @AppStorage("audiobooks.filter") private var filter: AudiobookFilter = .inProgress
+    @AppStorage("audiobooks.layout") private var layout: AudiobookLayout = .list
+    @State private var query = ""
+
+    var body: some View {
+        let visible = visibleEntries
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                filterChips
+                if entries.isEmpty {
+                    ContentUnavailableView(
+                        "No Audiobooks Yet",
+                        systemImage: "books.vertical",
+                        description: Text("Import your library with `bun run audiobooks import ~/Downloads/audiobooks`.")
+                    )
+                    .padding(.top, 60)
+                } else if visible.isEmpty {
+                    emptyFilterState
+                } else if filter == .series {
+                    seriesSections(visible)
+                } else if layout == .grid {
+                    grid(visible)
+                } else {
+                    list(visible)
+                }
+            }
+            .padding(.bottom, 24)
+        }
+        .scrollDismissesKeyboard(.immediately)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Title, author, narrator, series")
+        .screenTitle("Audiobooks")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(layout == .list ? "Grid" : "List", systemImage: layout == .list ? "square.grid.2x2" : "list.bullet") {
+                    withAnimation(.snappy) { layout = layout == .list ? .grid : .list }
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink(value: StorageRoute()) {
+                    Label("Storage", systemImage: "internaldrive")
+                }
+            }
+        }
+        .navigationDestination(for: AudiobookRoute.self) { route in
+            AudiobookDetailView(
+                bookId: route.id,
+                downloadCenter: downloadCenter,
+                activeMediaId: activeMediaId,
+                isPlaying: isPlaying,
+                onPlay: onPlay,
+                onQueueNext: onQueueNext,
+                onPlayFrom: onPlayFrom
+            )
+        }
+        .navigationDestination(for: StorageRoute.self) { _ in
+            StorageManagerView(downloadCenter: downloadCenter)
+        }
+        .onAppear {
+            if filter == .inProgress, !entries.isEmpty, !entries.contains(where: \.isInProgress) { filter = .all }
+        }
+        .feedback(self)
+    }
+
+    private var visibleEntries: [AudiobookEntry] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let filtered = entries.filter { entry in
+            guard filter.includes(entry) else { return false }
+            guard !needle.isEmpty else { return true }
+            let book = entry.book
+            return book.title.lowercased().contains(needle)
+                || book.authors.contains { $0.lowercased().contains(needle) }
+                || book.narrators.contains { $0.lowercased().contains(needle) }
+                || book.series.contains { $0.lowercased().contains(needle) }
+        }
+        switch filter {
+        case .inProgress:
+            return filtered.sorted { ($0.state?.lastHeardAt ?? .distantPast) > ($1.state?.lastHeardAt ?? .distantPast) }
+        case .finished:
+            return filtered.sorted { ($0.state?.finishedAt ?? .distantPast) > ($1.state?.finishedAt ?? .distantPast) }
+        case .downloaded:
+            return filtered.sorted { ($0.local?.downloadedAt ?? .distantPast) > ($1.local?.downloadedAt ?? .distantPast) }
+        default:
+            return filtered
+        }
+    }
+
+    private var filterChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(AudiobookFilter.allCases) { option in
+                    FilterChip(label: option.label, count: entries.count(where: option.includes), isSelected: filter == option) {
+                        withAnimation(.snappy) { filter = option }
+                    }
+                }
+            }
+            .padding(.horizontal, Theme.margin)
+        }
+        .scrollClipDisabled()
+        .feedback("Filter Chips", data: filter.rawValue)
+    }
+
+    private var emptyFilterState: some View {
+        Group {
+            if query.isEmpty {
+                ContentUnavailableView(
+                    "Nothing \(filter.label)",
+                    systemImage: "line.3.horizontal.decrease.circle",
+                    description: Text("Books show up here as you listen, download, and finish them.")
+                )
+            } else {
+                ContentUnavailableView.search(text: query)
+            }
+        }
+        .padding(.top, 40)
+    }
+
+    private func list(_ visible: [AudiobookEntry]) -> some View {
+        LazyVStack(spacing: 0) {
+            ForEach(visible) { entry in
+                row(entry)
+                Divider().padding(.leading, Theme.margin + 64 + 12)
+            }
+        }
+    }
+
+    private func row(_ entry: AudiobookEntry) -> some View {
+        NavigationLink(value: AudiobookRoute(id: entry.id)) {
+            AudiobookRow(
+                entry: entry,
+                settings: settings,
+                downloadCenter: downloadCenter,
+                isActive: entry.id == activeMediaId,
+                isPlaying: isPlaying && entry.id == activeMediaId
+            )
+        }
+        .buttonStyle(.plain)
+        .background(Theme.background)
+        .rowSwipeActions(
+            leading: [SwipeAction(title: "Play Next", systemImage: "text.line.first.and.arrowtriangle.forward", tint: Theme.accent) {
+                onQueueNext(entry.playableItem(settings: settings))
+            }],
+            trailing: downloadSwipe(entry)
+        )
+        .contextMenu { menu(entry) }
+    }
+
+    private func downloadSwipe(_ entry: AudiobookEntry) -> [SwipeAction] {
+        if entry.isDownloaded {
+            return [SwipeAction.destructive("Remove Download") {
+                downloadCenter.removeLocalFile(mediaId: entry.id, kind: .audiobook)
+            }]
+        }
+        if downloadCenter.activeProgress[entry.id] != nil {
+            return [SwipeAction(title: "Cancel Download", systemImage: "xmark", tint: Theme.warning) {
+                downloadCenter.cancelDownload(mediaId: entry.id)
+            }]
+        }
+        return [SwipeAction(title: "Download", systemImage: "arrow.down", tint: Theme.voiceBoost) {
+            downloadCenter.download(item: entry.playableItem(settings: settings), manual: true, allowCellularOverride: false)
+        }]
+    }
+
+    @ViewBuilder
+    private func menu(_ entry: AudiobookEntry) -> some View {
+        Button(entry.isInProgress ? "Resume" : "Play", systemImage: "play.fill") {
+            onPlay(entry.playableItem(settings: settings))
+        }
+        Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
+            onQueueNext(entry.playableItem(settings: settings))
+        }
+        Divider()
+        if entry.isDownloaded {
+            Button("Remove Download", systemImage: "trash", role: .destructive) {
+                downloadCenter.removeLocalFile(mediaId: entry.id, kind: .audiobook)
+            }
+        } else if downloadCenter.activeProgress[entry.id] == nil {
+            Button("Download", systemImage: "arrow.down.circle") {
+                downloadCenter.download(item: entry.playableItem(settings: settings), manual: true, allowCellularOverride: false)
+            }
+        }
+        Button(entry.isPinned ? "Unpin" : "Keep Offline", systemImage: entry.isPinned ? "pin.slash" : "pin") {
+            downloadCenter.setPinned(!entry.isPinned, mediaId: entry.id, kind: .audiobook)
+        }
+        Button(entry.isFinished ? "Mark Unfinished" : "Mark Finished", systemImage: entry.isFinished ? "arrow.uturn.backward" : "checkmark.circle") {
+            AudiobookActions.setFinished(!entry.isFinished, id: entry.id, store: store)
+        }
+    }
+
+    private func grid(_ visible: [AudiobookEntry]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 14)], spacing: 18) {
+            ForEach(visible) { entry in
+                NavigationLink(value: AudiobookRoute(id: entry.id)) {
+                    AudiobookCard(
+                        entry: entry,
+                        settings: settings,
+                        downloadCenter: downloadCenter,
+                        isActive: entry.id == activeMediaId,
+                        isPlaying: isPlaying && entry.id == activeMediaId
+                    )
+                }
+                .buttonStyle(.plain)
+                .contextMenu { menu(entry) }
+            }
+        }
+        .padding(.horizontal, Theme.margin)
+    }
+
+    private func seriesSections(_ visible: [AudiobookEntry]) -> some View {
+        let groups = Dictionary(grouping: visible) { SeriesTag($0.book.series[0]).name }
+            .map { name, books in
+                (name: name, books: books.sorted { (SeriesTag($0.book.series[0]).position ?? .infinity) < (SeriesTag($1.book.series[0]).position ?? .infinity) })
+            }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        return LazyVStack(alignment: .leading, spacing: 18) {
+            ForEach(groups, id: \.name) { group in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(group.name)
+                            .font(AppFont.sectionTitle)
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        Text(group.books.count == 1 ? "1 book" : "\(group.books.count) books")
+                            .font(AppFont.rowDetail)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    .padding(.horizontal, Theme.margin)
+                    ForEach(group.books) { entry in
+                        row(entry)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Row & Card
+
+struct FilterChip: View {
+    let label: String
+    let count: Int
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Group {
+            if isSelected {
+                Button(action: action) { content }
+                    .prominentButton(tint: Theme.audiobookAccent)
+                    .buttonBorderShape(.capsule)
+                    .font(AppFont.chip)
+            } else {
+                Button(action: action) { content }
+                    .chipButton()
+            }
+        }
+        .accessibilityLabel(label)
+        .accessibilityValue("\(count) books")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .feedback(self)
+    }
+
+    private var content: some View {
+        HStack(spacing: 5) {
+            Text(label)
+            Text("\(count)")
+                .monospacedDigit()
+                .opacity(0.65)
+        }
+    }
+}
+
+struct AudiobookRow: View {
+    let entry: AudiobookEntry
+    let settings: AppSettings
+    let downloadCenter: DownloadCenter
+    let isActive: Bool
+    let isPlaying: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            CoverArtworkView(audiobook: entry.book, downloadCenter: downloadCenter)
+                .frame(width: 64, height: 64)
+                .overlay(alignment: .bottomTrailing) {
+                    if isActive { NowPlayingGlyph(isPlaying: isPlaying).padding(4) }
+                }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry.book.title)
+                    .font(AppFont.rowTitle)
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(2)
+                Text(entry.book.authors.joined(separator: ", "))
+                    .font(AppFont.rowDetail)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    if let series = entry.book.primarySeries {
+                        SeriesBadge(series: series)
+                    }
+                    Text(entry.remainingLabel(settings: settings))
+                        .font(AppFont.rowDetail)
+                        .foregroundStyle(entry.isFinished ? Theme.success : Theme.textSecondary)
+                        .monospacedDigit()
+                    Spacer(minLength: 0)
+                    DownloadStatusIcon(entry: entry, downloadCenter: downloadCenter)
+                }
+                if entry.isInProgress {
+                    ProgressCapsule(progress: entry.progress, tint: Theme.audiobookAccent)
+                        .padding(.top, 2)
+                }
+            }
+        }
+        .padding(.horizontal, Theme.margin)
+        .padding(.vertical, 10)
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(accessibilityValue)
+        .feedback(self)
+    }
+
+    private var accessibilityValue: String {
+        var parts = [entry.remainingLabel(settings: settings)]
+        if entry.isInProgress { parts.append("\(Int(entry.progress * 100)) percent") }
+        if entry.isDownloaded { parts.append("Downloaded") }
+        if entry.isPinned { parts.append("Kept offline") }
+        if isActive { parts.append(isPlaying ? "Now playing" : "Paused") }
+        return parts.joined(separator: ", ")
+    }
+}
+
+struct AudiobookCard: View {
+    let entry: AudiobookEntry
+    let settings: AppSettings
+    let downloadCenter: DownloadCenter
+    let isActive: Bool
+    let isPlaying: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            CoverArtworkView(audiobook: entry.book, downloadCenter: downloadCenter, cornerRadius: Theme.cornerRadius)
+                .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
+                .overlay(alignment: .topTrailing) {
+                    DownloadStatusIcon(entry: entry, downloadCenter: downloadCenter)
+                        .padding(6)
+                        .background(.ultraThinMaterial, in: .circle)
+                        .padding(6)
+                        .opacity(entry.isDownloaded || entry.isPinned || downloadCenter.activeProgress[entry.id] != nil ? 1 : 0)
+                }
+                .overlay(alignment: .bottomLeading) {
+                    if isActive { NowPlayingGlyph(isPlaying: isPlaying).padding(8) }
+                }
+            if entry.isInProgress {
+                ProgressCapsule(progress: entry.progress, tint: Theme.audiobookAccent)
+            }
+            Text(entry.book.title)
+                .font(AppFont.rowTitle)
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(2)
+            Text(entry.book.primaryAuthor)
+                .font(AppFont.rowDetail)
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+            Text(entry.remainingLabel(settings: settings))
+                .font(AppFont.rowDetail)
+                .foregroundStyle(entry.isFinished ? Theme.success : Theme.textTertiary)
+        }
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+        .feedback(self)
+    }
+}
+
+struct SeriesBadge: View {
+    let series: String
+
+    var body: some View {
+        let tag = SeriesTag(series)
+        Text([tag.name, tag.positionLabel].compactMap(\.self).joined(separator: " "))
+            .font(AppFont.badge)
+            .lineLimit(1)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .foregroundStyle(Theme.audiobookAccent)
+            .background(Theme.audiobookAccent.opacity(0.14), in: .capsule)
+            .layoutPriority(-1)
+    }
+}
+
+struct ProgressCapsule: View {
+    let progress: Double
+    let tint: Color
+
+    var body: some View {
+        Capsule()
+            .fill(Theme.separator)
+            .frame(height: 3)
+            .overlay(alignment: .leading) {
+                GeometryReader { proxy in
+                    Capsule().fill(tint).frame(width: proxy.size.width * min(1, max(0, progress)))
+                }
+            }
+            .accessibilityHidden(true)
+            .feedback(self)
+    }
+}
+
+struct DownloadStatusIcon: View {
+    let entry: AudiobookEntry
+    let downloadCenter: DownloadCenter
+
+    var body: some View {
+        Group {
+            if let progress = downloadCenter.activeProgress[entry.id] {
+                ProgressView(value: progress)
+                    .progressViewStyle(.circular)
+                    .controlSize(.mini)
+                    .tint(Theme.voiceBoost)
+                    .accessibilityLabel("Downloading \(Int(progress * 100)) percent")
+            } else if entry.isPinned {
+                Image(systemName: "pin.fill")
+                    .foregroundStyle(Theme.audiobookAccent)
+                    .accessibilityLabel(entry.isDownloaded ? "Kept offline" : "Will download")
+            } else if entry.isDownloaded {
+                Image(systemName: "arrow.down.circle.fill")
+                    .foregroundStyle(Theme.success)
+                    .accessibilityLabel("Downloaded")
+            } else if entry.local?.state == .failed {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .foregroundStyle(Theme.destructive)
+                    .accessibilityLabel("Download failed")
+            }
+        }
+        .font(.system(size: 13, weight: .semibold))
+        .feedback(self)
+    }
+}
+
+struct NowPlayingGlyph: View {
+    let isPlaying: Bool
+
+    var body: some View {
+        Image(systemName: "waveform")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(Theme.onAccent)
+            .symbolEffect(.variableColor.iterative, isActive: isPlaying)
+            .padding(5)
+            .background(Theme.accent, in: .circle)
+            .accessibilityLabel(isPlaying ? "Now playing" : "Paused")
+            .feedback(self)
+    }
+}
+
+// MARK: - Actions
+
+@MainActor
+enum AudiobookActions {
+    static func setFinished(_ finished: Bool, id: String, store: LocalStore) {
+        store.updateMediaState(id: id, kind: .audiobook) { state in
+            state.isFinished = finished
+            state.finishedAt = finished ? .now : nil
+            if finished { state.positionSeconds = 0 }
+        }
+        if finished {
+            store.write { db in
+                try db.execute(sql: "DELETE FROM local_playback_position WHERE media_id = ?", arguments: [id])
+            }
+        }
+    }
+
+    static func setRating(_ rating: Int?, id: String, store: LocalStore) {
+        store.updateMediaState(id: id, kind: .audiobook) { $0.rating = rating }
+    }
+}
