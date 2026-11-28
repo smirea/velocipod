@@ -305,7 +305,7 @@ function cleanChapters(chapters: Chapter[] | undefined, durationSeconds: number)
 function measureLufsRange(path: string, range?: { start: number; length: number }): number | null {
   const args = ["ffmpeg", "-hide_banner", "-nostats", "-vn"];
   if (range) args.push("-ss", String(range.start), "-t", String(range.length));
-  args.push("-i", path, "-map", "0:a:0", "-af", "ebur128=framelog=quiet", "-f", "null", "-");
+  args.push("-i", path, "-map", "0:a:0", "-af", "ebur128=framelog=quiet:dualmono=true", "-f", "null", "-");
   const { ok, stderr } = exec(args);
   if (!ok) throw new Error(`ffmpeg ebur128 failed for ${path}\n${stderr.slice(-2000)}`);
   const summary = stderr.slice(stderr.lastIndexOf("Summary:"));

@@ -359,6 +359,26 @@ final class DownloadCenter: DownloadCenterProtocol {
         Task {
             _ = try? await write.value
             onDownloadFinished?(ref.mediaId)
+            if ref.kind == .episode {
+                scheduleLoudnessScan(mediaId: ref.mediaId, kind: ref.kind)
+            }
+        }
+    }
+
+    private func scheduleLoudnessScan(mediaId: String, kind: MediaKind) {
+        let fileURL = LocalMedia.fileURL(mediaId: mediaId, mediaKind: kind)
+        let store = self.store
+        Task.detached(priority: .utility) {
+            guard let scan = try? await LoudnessScanner.scan(fileURL: fileURL) else { return }
+            await MainActor.run {
+                store.write { db in
+                    guard var row = try LocalMedia.fetchOne(db, key: mediaId) else { return }
+                    row.measuredLufs = scan.integratedLufs
+                    if scan.durationSeconds > 0 { row.trueDurationSeconds = scan.durationSeconds }
+                    if !scan.chapters.isEmpty { row.localChapters = scan.chapters }
+                    try row.save(db)
+                }
+            }
         }
     }
 

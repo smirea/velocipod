@@ -4,14 +4,14 @@ import SwiftUI
 struct MiniPlayerBar: View {
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
     let session: PlayerSession
-    let downloadProgress: [String: Double]
+    let downloadCenter: DownloadCenter
 
     var body: some View {
         Group {
             if let item = session.currentItem {
                 activeBar(item: item)
             } else if let pending = session.pendingPlayItem {
-                downloadingBar(item: pending, progress: downloadProgress[pending.id] ?? 0)
+                downloadingBar(item: pending, progress: downloadCenter.activeProgress[pending.id] ?? 0)
             }
         }
         .feedback(self)
@@ -104,14 +104,13 @@ struct MiniPlayerBar: View {
 
     @ViewBuilder
     private func miniArtwork(item: PlayableItem) -> some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 7)
-                .fill(item.mediaKind == .audiobook ? Theme.audiobookAccent.opacity(0.22) : Theme.podcastAccent.opacity(0.22))
-            Image(systemName: item.mediaKind == .audiobook ? "book.closed.fill" : "mic.fill")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent)
-        }
+        CoverArtworkView(
+            key: item.coverKey ?? item.artworkURL?.absoluteString,
+            downloadCenter: downloadCenter,
+            cornerRadius: 7,
+            placeholderSymbol: item.mediaKind == .audiobook ? "book.closed.fill" : "dot.radiowaves.left.and.right",
+            tint: item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent
+        )
         .frame(width: 36, height: 36)
-        .accessibilityHidden(true)
     }
 }

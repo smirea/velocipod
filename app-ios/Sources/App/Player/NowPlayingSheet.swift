@@ -14,7 +14,8 @@ struct NowPlayingSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(LocalStore.self) private var store
     let session: PlayerSession
-    let onOpenPDF: ((String, String) -> Void)?
+    let downloadCenter: DownloadCenter
+    let onOpenPDF: ((String, String, String) -> Void)?
 
     @State private var selectedPane: NowPlayingPane = .player
     @State private var isScrubbing = false
@@ -112,30 +113,16 @@ struct NowPlayingSheet: View {
 
         return ScrollView {
             VStack(spacing: 22) {
-                RoundedRectangle(cornerRadius: 20)
-                    .fill(
-                        LinearGradient(
-                            colors: item.mediaKind == .audiobook
-                                ? [Theme.audiobookAccent.opacity(0.35), Theme.surface]
-                                : [Theme.podcastAccent.opacity(0.35), Theme.surface],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .aspectRatio(1, contentMode: .fit)
-                    .frame(maxWidth: 270)
-                    .overlay {
-                        VStack(spacing: 12) {
-                            Image(systemName: item.mediaKind == .audiobook ? "book.closed.fill" : "waveform")
-                                .font(.system(size: 56, weight: .semibold))
-                                .foregroundStyle(item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent)
-                            Text(item.mediaKind == .audiobook ? "Audiobook" : "Podcast")
-                                .font(AppFont.badge)
-                                .foregroundStyle(Theme.textSecondary)
-                        }
-                    }
-                    .shadow(color: .black.opacity(0.2), radius: 18, y: 10)
-                    .feedback("Artwork", data: item.title)
+                CoverArtworkView(
+                    key: item.coverKey ?? item.artworkURL?.absoluteString,
+                    downloadCenter: downloadCenter,
+                    cornerRadius: 20,
+                    placeholderSymbol: item.mediaKind == .audiobook ? "book.closed.fill" : "waveform",
+                    tint: item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent
+                )
+                .frame(maxWidth: 270)
+                .shadow(color: .black.opacity(0.2), radius: 18, y: 10)
+                .feedback("Artwork", data: item.title)
 
                 VStack(spacing: 4) {
                     Text(item.title)
@@ -281,7 +268,7 @@ struct NowPlayingSheet: View {
 
                 if let pdfKey = item.pdfKey, let onOpenPDF {
                     Button {
-                        onOpenPDF(item.id, pdfKey)
+                        onOpenPDF(item.id, pdfKey, item.title)
                     } label: {
                         Label("Open Companion PDF", systemImage: "doc.richtext")
                     }

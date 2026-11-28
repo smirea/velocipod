@@ -38,11 +38,12 @@ enum Formatters {
     }
 
     static func speed(_ rate: Double) -> String {
-        let rounded = (rate * 100).rounded() / 100
-        if rounded.truncatingRemainder(dividingBy: 0.1) == 0 {
-            return String(format: "%.1f×", rounded)
+        let hundredths = Int((rate * 100).rounded())
+        let value = Double(hundredths) / 100.0
+        if hundredths % 10 == 0 {
+            return String(format: "%.1f×", value)
         }
-        return String(format: "%.2f×", rounded)
+        return String(format: "%.2f×", value)
     }
 
     static func timeSaved(_ seconds: Double) -> String {
