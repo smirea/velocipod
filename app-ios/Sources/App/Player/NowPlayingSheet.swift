@@ -1,0 +1,526 @@
+import Feedback
+import SwiftUI
+
+enum NowPlayingPane: String, CaseIterable, Identifiable {
+    case player = "Player"
+    case chapters = "Chapters"
+    case info = "Info"
+    case effects = "Effects"
+
+    var id: String { rawValue }
+}
+
+struct NowPlayingSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(LocalStore.self) private var store
+    let session: PlayerSession
+    let onOpenPDF: ((String, String) -> Void)?
+
+    @State private var selectedPane: NowPlayingPane = .player
+    @State private var isScrubbing = false
+    @State private var scrubPosition: Double = 0
+    @State private var showSleepSheet = false
+    @State private var showBookmarkAlert = false
+    @State private var bookmarkNote = ""
+
+    @Observe(AppSettings.current) private var settings
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let item = session.currentItem {
+                    VStack(spacing: 0) {
+                        Picker("Now Playing View", selection: $selectedPane) {
+                            ForEach(NowPlayingPane.allCases) { pane in
+                                Text(pane.rawValue).tag(pane)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal, Theme.margin)
+                        .padding(.top, 8)
+                        .padding(.bottom, 12)
+
+                        switch selectedPane {
+                        case .player:
+                            playerPane(item: item)
+                        case .chapters:
+                            chaptersPane(item: item)
+                        case .info:
+                            infoPane(item: item)
+                        case .effects:
+                            effectsPane(item: item)
+                        }
+                    }
+                    .overlay(alignment: .bottom) {
+                        if let label = session.undoSeekLabel {
+                            Button {
+                                session.undoLargeSeek()
+                            } label: {
+                                Label(label, systemImage: "arrow.uturn.backward")
+                                    .font(AppFont.chip)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 10)
+                            }
+                            .buttonStyle(.glass)
+                            .padding(.bottom, 18)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+                    }
+                } else {
+                    ContentUnavailableView("Nothing Playing", systemImage: "headphones")
+                }
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(role: .close) { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showBookmarkAlert = true
+                    } label: {
+                        Image(systemName: "bookmark.fill")
+                    }
+                    .accessibilityLabel("Add Bookmark")
+                    .disabled(session.currentItem == nil)
+                }
+            }
+        }
+        .alert("Add Bookmark", isPresented: $showBookmarkAlert) {
+            TextField("Optional note", text: $bookmarkNote)
+            Button("Save") {
+                session.addBookmark(note: bookmarkNote)
+                bookmarkNote = ""
+            }
+            Button("Cancel", role: .cancel) { bookmarkNote = "" }
+        } message: {
+            Text("Bookmark at \(Formatters.clock(session.snapshot.currentTimeSeconds))")
+        }
+        .sheet(isPresented: $showSleepSheet) {
+            sleepTimerSheet
+                .presentationDetents([.medium])
+        }
+        .feedback(self)
+    }
+
+    // MARK: - Player Pane
+
+    private func playerPane(item: PlayableItem) -> some View {
+        let position = isScrubbing ? scrubPosition : session.snapshot.currentTimeSeconds
+        let duration = max(1, session.snapshot.durationSeconds > 0 ? session.snapshot.durationSeconds : item.durationSeconds)
+        let rate = item.effectiveConfig.speed
+
+        return ScrollView {
+            VStack(spacing: 22) {
+                RoundedRectangle(cornerRadius: 20)
+                    .fill(
+                        LinearGradient(
+                            colors: item.mediaKind == .audiobook
+                                ? [Theme.audiobookAccent.opacity(0.35), Theme.surface]
+                                : [Theme.podcastAccent.opacity(0.35), Theme.surface],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .aspectRatio(1, contentMode: .fit)
+                    .frame(maxWidth: 270)
+                    .overlay {
+                        VStack(spacing: 12) {
+                            Image(systemName: item.mediaKind == .audiobook ? "book.closed.fill" : "waveform")
+                                .font(.system(size: 56, weight: .semibold))
+                                .foregroundStyle(item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent)
+                            Text(item.mediaKind == .audiobook ? "Audiobook" : "Podcast")
+                                .font(AppFont.badge)
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                    }
+                    .shadow(color: .black.opacity(0.2), radius: 18, y: 10)
+                    .feedback("Artwork", data: item.title)
+
+                VStack(spacing: 4) {
+                    Text(item.title)
+                        .font(.title3.weight(.bold))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                    Text(session.activeChapter?.title ?? item.subtitle)
+                        .font(AppFont.rowTitle)
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, Theme.margin)
+
+                VStack(spacing: 6) {
+                    Slider(
+                        value: Binding(
+                            get: { position },
+                            set: { scrubPosition = $0 }
+                        ),
+                        in: 0...duration,
+                        onEditingChanged: { editing in
+                            isScrubbing = editing
+                            if !editing {
+                                session.seek(to: scrubPosition, recordUndo: true)
+                            }
+                        }
+                    )
+                    .tint(Theme.accent)
+
+                    HStack {
+                        Text(Formatters.clock(position))
+                            .font(AppFont.time)
+                            .foregroundStyle(Theme.textSecondary)
+                        Spacer()
+                        if let chapter = session.activeChapter, item.mediaKind == .audiobook {
+                            Text("\(Formatters.remaining(max(0, chapter.endSeconds - position), rate: rate)) in ch.")
+                                .font(AppFont.rowDetail)
+                                .foregroundStyle(Theme.textTertiary)
+                            Spacer()
+                        }
+                        Text("-\(Formatters.clock(max(0, (duration - position) / max(0.5, rate))))")
+                            .font(AppFont.time)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                }
+                .padding(.horizontal, Theme.margin)
+
+                GlassEffectContainer(spacing: 24) {
+                    HStack(spacing: 28) {
+                        Button { session.skipBackward() } label: {
+                            Image(systemName: "gobackward.\(settings.playback.skipBackSeconds)")
+                                .font(.system(size: 26, weight: .semibold))
+                                .frame(width: 56, height: 56)
+                        }
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.circle)
+                        .accessibilityLabel("Skip back \(settings.playback.skipBackSeconds) seconds")
+
+                        Button { session.togglePlayPause() } label: {
+                            Image(systemName: session.snapshot.isPlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: 30, weight: .bold))
+                                .frame(width: 74, height: 74)
+                        }
+                        .prominentButton()
+                        .buttonBorderShape(.circle)
+                        .accessibilityLabel(session.snapshot.isPlaying ? "Pause" : "Play")
+
+                        Button { session.skipForward() } label: {
+                            Image(systemName: "goforward.\(settings.playback.skipForwardSeconds)")
+                                .font(.system(size: 26, weight: .semibold))
+                                .frame(width: 56, height: 56)
+                        }
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.circle)
+                        .accessibilityLabel("Skip forward \(settings.playback.skipForwardSeconds) seconds")
+                    }
+                }
+
+                GlassEffectContainer(spacing: 10) {
+                    HStack(spacing: 10) {
+                        Button {
+                            selectedPane = .effects
+                        } label: {
+                            Text(Formatters.speed(item.effectiveConfig.speed))
+                        }
+                        .chipButton()
+                        .accessibilityLabel("Playback speed \(Formatters.speed(item.effectiveConfig.speed))")
+
+                        if item.effectiveConfig.smartSpeed != .off {
+                            Button { selectedPane = .effects } label: {
+                                Label("Smart", systemImage: "bolt.fill")
+                            }
+                            .chipButton()
+                            .tint(Theme.smartSpeed)
+                        }
+
+                        if item.effectiveConfig.voiceBoost {
+                            Button { selectedPane = .effects } label: {
+                                Label("Boost", systemImage: "waveform.path.ecg")
+                            }
+                            .chipButton()
+                            .tint(Theme.voiceBoost)
+                        }
+
+                        Button {
+                            showSleepSheet = true
+                        } label: {
+                            if let rem = session.sleepTimerRemainingSeconds {
+                                Label(Formatters.clock(rem), systemImage: "moon.zzz.fill")
+                            } else if session.sleepTimer != .off {
+                                Label("Sleep", systemImage: "moon.zzz.fill")
+                            } else {
+                                Image(systemName: "moon.zzz")
+                            }
+                        }
+                        .chipButton()
+                        .accessibilityLabel("Sleep timer")
+                    }
+                }
+                .padding(.bottom, 24)
+            }
+            .padding(.top, 8)
+        }
+    }
+
+    // MARK: - Chapters & Bookmarks Pane
+
+    private func chaptersPane(item: PlayableItem) -> some View {
+        ChaptersAndBookmarksPane(item: item, session: session)
+    }
+
+    // MARK: - Info & PDF Pane
+
+    private func infoPane(item: PlayableItem) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.title).font(AppFont.sectionTitle)
+                    Text(item.author.isEmpty ? item.subtitle : item.author)
+                        .font(AppFont.rowTitle)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+
+                if let pdfKey = item.pdfKey, let onOpenPDF {
+                    Button {
+                        onOpenPDF(item.id, pdfKey)
+                    } label: {
+                        Label("Open Companion PDF", systemImage: "doc.richtext")
+                    }
+                    .primaryPill(tint: Theme.audiobookAccent)
+                }
+
+                HStack(spacing: 16) {
+                    statChip("Duration", Formatters.duration(item.durationSeconds))
+                    statChip("Size", Formatters.bytes(item.audioSizeBytes))
+                    if let lufs = item.integratedLufs {
+                        statChip("Loudness", String(format: "%.1f LUFS", lufs))
+                    }
+                }
+
+                if !item.summary.isEmpty {
+                    Text(item.summary)
+                        .font(.body)
+                        .foregroundStyle(Theme.textPrimary)
+                        .textSelection(.enabled)
+                }
+            }
+            .padding(Theme.margin)
+        }
+    }
+
+    private func statChip(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(AppFont.badge).foregroundStyle(Theme.textTertiary)
+            Text(value).font(AppFont.rowTitle)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Theme.surface, in: .rect(cornerRadius: Theme.smallCornerRadius))
+    }
+
+    // MARK: - Effects Pane
+
+    private func effectsPane(item: PlayableItem) -> some View {
+        let config = item.effectiveConfig
+        return Form {
+            Section("Playback Speed") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("Speed").font(AppFont.rowTitle)
+                        Spacer()
+                        Text(Formatters.speed(config.speed))
+                            .font(AppFont.timerLarge)
+                            .foregroundStyle(Theme.accent)
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { config.speed },
+                            set: { newSpeed in
+                                let stepped = (newSpeed * 20).rounded() / 20
+                                var updated = config
+                                updated.speed = stepped
+                                session.applyLiveConfig(updated, persistScope: .item)
+                            }
+                        ),
+                        in: 0.5...3.0,
+                        step: 0.05
+                    )
+                    HStack(spacing: 8) {
+                        ForEach([1.0, 1.25, 1.5, 1.75, 2.0], id: \.self) { preset in
+                            Button(Formatters.speed(preset)) {
+                                var updated = config
+                                updated.speed = preset
+                                session.applyLiveConfig(updated, persistScope: .item)
+                            }
+                            .chipButton()
+                        }
+                    }
+                }
+            }
+
+            Section("Overcast Audio Engine") {
+                Picker("Smart Speed", selection: Binding(
+                    get: { config.smartSpeed },
+                    set: { strength in
+                        var updated = config
+                        updated.smartSpeed = strength
+                        session.applyLiveConfig(updated, persistScope: .item)
+                    }
+                )) {
+                    Text("Off").tag(SmartSpeedAnalyzer.Strength.off)
+                    Text("Gentle").tag(SmartSpeedAnalyzer.Strength.gentle)
+                    Text("Normal").tag(SmartSpeedAnalyzer.Strength.normal)
+                    Text("Strong").tag(SmartSpeedAnalyzer.Strength.strong)
+                }
+
+                Toggle("Voice Boost (-14 LUFS)", isOn: Binding(
+                    get: { config.voiceBoost },
+                    set: { enabled in
+                        var updated = config
+                        updated.voiceBoost = enabled
+                        session.applyLiveConfig(updated, persistScope: .item)
+                    }
+                ))
+                .tint(Theme.voiceBoost)
+
+                if config.voiceBoost {
+                    LabeledContent("Makeup Gain") {
+                        Text(String(format: "%+.1f dB", session.snapshot.voiceBoostGainDB))
+                            .font(AppFont.time)
+                    }
+                }
+            }
+
+            Section("Save As Global Default") {
+                Button("Use These Effects for All \(item.mediaKind == .audiobook ? "Audiobooks" : "Podcasts")") {
+                    session.applyLiveConfig(config, persistScope: .global)
+                }
+            }
+
+            Section("Time Saved") {
+                LabeledContent("Smart Speed (This Session)") {
+                    Text(Formatters.timeSaved(session.snapshot.smartSpeedSavedSeconds))
+                        .font(AppFont.time)
+                }
+                LabeledContent("Smart Speed (Lifetime)") {
+                    Text(Formatters.timeSaved(settings.stats.smartSpeedSavedSeconds + session.snapshot.smartSpeedSavedSeconds))
+                        .font(AppFont.time)
+                }
+            }
+        }
+    }
+
+    private var sleepTimerSheet: some View {
+        NavigationStack {
+            List {
+                ForEach([
+                    SleepTimerOption.off,
+                    .minutes(5),
+                    .minutes(15),
+                    .minutes(30),
+                    .minutes(45),
+                    .minutes(60),
+                    .endOfChapter,
+                    .endOfItem,
+                ], id: \.self) { option in
+                    Button {
+                        session.setSleepTimer(option)
+                        showSleepSheet = false
+                    } label: {
+                        HStack {
+                            Text(option.label).foregroundStyle(Theme.textPrimary)
+                            Spacer()
+                            if session.sleepTimer == option {
+                                Image(systemName: "checkmark").foregroundStyle(Theme.accent)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Sleep Timer")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(role: .close) { showSleepSheet = false }
+                }
+            }
+        }
+    }
+}
+
+private struct ChaptersAndBookmarksPane: View {
+    @Environment(LocalStore.self) private var store
+    let item: PlayableItem
+    let session: PlayerSession
+    @Observe private var bookmarks: [Bookmark]
+
+    init(item: PlayableItem, session: PlayerSession) {
+        self.item = item
+        self.session = session
+        _bookmarks = Observe(Bookmark.forMedia(item.id))
+    }
+
+    var body: some View {
+        List {
+            if !bookmarks.isEmpty {
+                Section("Bookmarks & Clips") {
+                    ForEach(bookmarks) { bm in
+                        Button {
+                            session.seek(to: bm.positionSeconds, recordUndo: true)
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(bm.title.isEmpty ? "Bookmark" : bm.title)
+                                        .font(AppFont.rowTitle)
+                                        .foregroundStyle(Theme.textPrimary)
+                                    if !bm.note.isEmpty {
+                                        Text(bm.note)
+                                            .font(AppFont.rowDetail)
+                                            .foregroundStyle(Theme.textSecondary)
+                                            .lineLimit(2)
+                                    }
+                                }
+                                Spacer()
+                                Text(Formatters.clock(bm.positionSeconds))
+                                    .font(AppFont.time)
+                                    .foregroundStyle(Theme.accent)
+                            }
+                        }
+                        .swipeActions {
+                            Button("Delete", role: .destructive) {
+                                store.delete(Bookmark.self, id: bm.id)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !item.chapters.isEmpty {
+                Section("Chapters (\(item.chapters.count))") {
+                    ForEach(item.chapters) { chapter in
+                        let isActive = session.activeChapter?.id == chapter.id
+                        Button {
+                            session.seek(to: chapter.startSeconds, recordUndo: true)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: isActive ? "speaker.wave.2.fill" : "bookmark")
+                                    .foregroundStyle(isActive ? Theme.accent : Theme.textTertiary)
+                                    .frame(width: 20)
+                                Text(chapter.title)
+                                    .font(AppFont.rowTitle)
+                                    .foregroundStyle(isActive ? Theme.accent : Theme.textPrimary)
+                                    .lineLimit(2)
+                                Spacer()
+                                Text(Formatters.duration(max(0, chapter.endSeconds - chapter.startSeconds)))
+                                    .font(AppFont.time)
+                                    .foregroundStyle(Theme.textSecondary)
+                            }
+                        }
+                    }
+                }
+            } else {
+                ContentUnavailableView("No Chapters", systemImage: "list.bullet", description: Text("This item has no chapter markers."))
+            }
+        }
+        .feedback(self)
+    }
+}
