@@ -49,7 +49,8 @@ export type PollRow = {
   consecutive_errors: number;
 };
 
-const subscribeSchema = z.object({ feedUrl: z.string().min(1) });
+/** `artworkUrl` is the Apple Podcasts artwork of the search result, for feeds with no show artwork. */
+const subscribeSchema = z.object({ feedUrl: z.string().min(1), artworkUrl: z.url().optional() });
 const refreshSchema = z.object({ podcastId: z.string().min(1).optional() });
 const importSchema = z.object({ xml: z.string().min(1) });
 const archiveItemSchema = z.object({
@@ -190,6 +191,15 @@ function describe(error: unknown): string {
   return String(error);
 }
 
+/** Newest episode artwork, looked up only for a show that has none from its channel or from Apple. */
+function newestArtwork(db: Db, podcast: PodcastRow, feed: ParsedFeed): string | null {
+  if (podcast.artworkUrl || feed.channel.artworkUrl) return null;
+  const fromFeed = feed.items.find((item) => item.artworkUrl)?.artworkUrl;
+  if (fromFeed) return fromFeed;
+  const stored = db.all("episodes", "podcast_id = ? AND artwork_url IS NOT NULL", [podcast.id]);
+  return stored.toSorted((a, b) => (a.publishedAt < b.publishedAt ? 1 : -1))[0]?.artworkUrl ?? null;
+}
+
 export function createPodcastHandler(deps: PodcastDeps = {}) {
   const fetcher: Fetcher = deps.fetch ?? ((input, init) => fetch(input, init));
   const clock = deps.now ?? (() => new Date());
@@ -227,7 +237,7 @@ export function createPodcastHandler(deps: PodcastDeps = {}) {
 
     const now = clock().toISOString();
     const changes: Change[] = [...extra];
-    const metadata = podcastMetadataPatch(podcast, feed.channel);
+    const metadata = podcastMetadataPatch(podcast, feed.channel, newestArtwork(db, podcast, feed));
     const movedTo = feed.channel.newFeedUrl ? normalizeFeedUrl(feed.channel.newFeedUrl) : null;
     const moved =
       movedTo && movedTo !== podcast.feedUrl && db.count("podcasts", "feed_url = ?", [movedTo]) === 0
@@ -302,7 +312,11 @@ export function createPodcastHandler(deps: PodcastDeps = {}) {
     };
   }
 
-  async function subscribe(db: Db, feedUrlInput: string, publish: (head: number) => void) {
+  async function subscribe(
+    db: Db,
+    { feedUrl: feedUrlInput, artworkUrl: appleArtworkUrl }: z.infer<typeof subscribeSchema>,
+    publish: (head: number) => void,
+  ) {
     const feedUrl = normalizeFeedUrl(feedUrlInput);
     if (!feedUrl) throw new ApiError(400, "feedUrl must be an http(s) URL");
     const existing = podcastByFeedUrl(db, feedUrl);
@@ -320,10 +334,16 @@ export function createPodcastHandler(deps: PodcastDeps = {}) {
     const before = db.space.head();
     let podcast: PodcastRow;
     const extra: Change[] = [];
+    const artworkUrl = feed.channel.artworkUrl || appleArtworkUrl || null;
     if (existing) {
       podcast = existing;
-      if (!existing.isSubscribed) {
-        extra.push(db.patch("podcasts", existing.id, { isSubscribed: true, updatedAt: now }));
+      const patch = {
+        ...(existing.isSubscribed ? {} : { isSubscribed: true }),
+        ...(artworkUrl && artworkUrl !== existing.artworkUrl ? { artworkUrl } : {}),
+      };
+      if (Object.keys(patch).length) {
+        podcast = { ...existing, ...patch };
+        extra.push(db.patch("podcasts", existing.id, { ...patch, updatedAt: now }));
       }
     } else {
       podcast = {
@@ -332,8 +352,9 @@ export function createPodcastHandler(deps: PodcastDeps = {}) {
         title: feed.channel.title || feedUrl,
         author: feed.channel.author,
         description: feed.channel.description,
-        artworkUrl: feed.channel.artworkUrl,
+        artworkUrl,
         isSubscribed: true,
+        isPinned: false,
         overrides: {},
         createdAt: now,
         updatedAt: now,
@@ -498,6 +519,7 @@ export function createPodcastHandler(deps: PodcastDeps = {}) {
             description: "",
             artworkUrl: null,
             isSubscribed: true,
+            isPinned: false,
             overrides: {},
             createdAt: now,
             updatedAt: now,
@@ -597,8 +619,7 @@ export function createPodcastHandler(deps: PodcastDeps = {}) {
     const method = request.method;
 
     if (method === "POST" && path === "/api/podcasts") {
-      const { feedUrl } = await json(request, subscribeSchema);
-      return Response.json(await subscribe(db, feedUrl, publish));
+      return Response.json(await subscribe(db, await json(request, subscribeSchema), publish));
     }
     if (method === "POST" && path === "/api/podcasts/poll-cron") {
       return Response.json(await pollMany(db, stalestPodcastIds(db, POLL_BATCH), publish));

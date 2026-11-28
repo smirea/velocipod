@@ -169,6 +169,7 @@ struct Podcast: Stamped {
     var description: String
     var artworkUrl: String?
     var isSubscribed: Bool
+    var isPinned: Bool
     var overrides: PodcastOverrides
     var createdAt: Date
     var updatedAt: Date
@@ -181,6 +182,7 @@ struct Podcast: Stamped {
         description: String = "",
         artworkUrl: String? = nil,
         isSubscribed: Bool = true,
+        isPinned: Bool = false,
         overrides: PodcastOverrides = PodcastOverrides(),
         createdAt: Date = .now,
         updatedAt: Date = .now
@@ -192,6 +194,7 @@ struct Podcast: Stamped {
         self.description = description
         self.artworkUrl = artworkUrl
         self.isSubscribed = isSubscribed
+        self.isPinned = isPinned
         self.overrides = overrides
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -205,6 +208,7 @@ struct Podcast: Stamped {
         description = row["description"] ?? ""
         artworkUrl = row["artwork_url"]
         isSubscribed = row.flag("is_subscribed")
+        isPinned = row.flag("is_pinned")
         overrides = row.json("overrides", over: PodcastOverrides())
         createdAt = try row.instant("created_at")
         updatedAt = try row.instant("updated_at")
@@ -218,13 +222,14 @@ struct Podcast: Stamped {
         container["description"] = description
         container["artwork_url"] = artworkUrl
         container["is_subscribed"] = isSubscribed ? 1 : 0
+        container["is_pinned"] = isPinned ? 1 : 0
         container["overrides"] = try RowJSON.text(overrides)
         container["created_at"] = Instant.text(createdAt)
         container["updated_at"] = Instant.text(updatedAt)
     }
 
     static let subscribed = DatabaseQuery<[Podcast]>([]) { db in
-        try Podcast.fetchAll(db, sql: "SELECT * FROM podcasts WHERE is_subscribed = 1 ORDER BY title COLLATE NOCASE ASC")
+        try Podcast.fetchAll(db, sql: "SELECT * FROM podcasts WHERE is_subscribed = 1 ORDER BY is_pinned DESC, title COLLATE NOCASE ASC")
     }
 
     static let all = DatabaseQuery<[Podcast]>([]) { db in
