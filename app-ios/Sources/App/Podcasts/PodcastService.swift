@@ -111,8 +111,62 @@ struct PodcastService: Sendable {
         }
     }
 
+    private struct ITunesSearchResponse: Decodable {
+        struct Entry: Decodable {
+            let collectionName: String?
+            let trackName: String?
+            let artistName: String?
+            let feedUrl: String?
+            let artworkUrl600: String?
+            let artworkUrl100: String?
+            let genres: [String]?
+        }
+        let results: [Entry]
+    }
+
     func search(_ term: String) async throws -> [PodcastSearchResult] {
-        try await send("GET", "api/podcasts/search", query: [URLQueryItem(name: "q", value: term)], as: SearchResponse.self).results
+        let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        // Query Apple Podcasts directly from the device so shared Cloudflare Worker egress IPs
+        // aren't rate-limited with HTTP 429; fall back to the server route if direct search fails.
+        do {
+            return try await searchAppleDirect(trimmed)
+        } catch {
+            return try await send(
+                "GET",
+                "api/podcasts/search",
+                query: [URLQueryItem(name: "q", value: trimmed)],
+                as: SearchResponse.self
+            ).results
+        }
+    }
+
+    private func searchAppleDirect(_ term: String) async throws -> [PodcastSearchResult] {
+        var components = URLComponents(string: "https://itunes.apple.com/search")!
+        components.queryItems = [
+            URLQueryItem(name: "media", value: "podcast"),
+            URLQueryItem(name: "entity", value: "podcast"),
+            URLQueryItem(name: "limit", value: "20"),
+            URLQueryItem(name: "term", value: term),
+        ]
+        var request = URLRequest(url: components.url!, timeoutInterval: 20)
+        request.setValue("Velocipod/1.0", forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            throw PodcastServiceError(message: "Apple Podcasts search answered HTTP \(status).")
+        }
+        let decoded = try JSONDecoder().decode(ITunesSearchResponse.self, from: data)
+        return decoded.results.compactMap { entry in
+            guard let feedUrl = entry.feedUrl, !feedUrl.isEmpty else { return nil }
+            return PodcastSearchResult(
+                title: entry.collectionName ?? entry.trackName ?? "",
+                author: entry.artistName ?? "",
+                feedUrl: feedUrl,
+                artworkUrl: entry.artworkUrl600 ?? entry.artworkUrl100,
+                genres: (entry.genres ?? []).filter { $0 != "Podcasts" }
+            )
+        }
     }
 
     func archive(podcastId: String) async throws -> [ArchiveEpisode] {

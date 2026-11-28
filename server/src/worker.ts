@@ -24,7 +24,7 @@ type Env = Settings & {
 
 class OwnerSpace extends SpaceObject<Env> {
   private readonly driver;
-  private readonly spaceApi;
+  private spaceApi: ((request: Request) => Promise<Response>) | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     const config = configOf(env);
@@ -39,7 +39,22 @@ class OwnerSpace extends SpaceObject<Env> {
         }
       }
     };
-    this.spaceApi = createSpaceApi({ space: this.space, driver: this.driver, publish, podcasts: handlePodcasts });
+    // SpaceObject runs `space.migrate()` inside `blockConcurrencyWhile`, so wait until
+    // synced tables exist before creating server indexes and seeding singleton defaults.
+    ctx.blockConcurrencyWhile(async () => {
+      this.space.migrate();
+      this.spaceApi = createSpaceApi({
+        space: this.space,
+        driver: this.driver,
+        publish,
+        podcasts: handlePodcasts,
+      });
+    });
+  }
+
+  private get api(): (request: Request) => Promise<Response> {
+    if (!this.spaceApi) throw new Error("OwnerSpace API not initialized");
+    return this.spaceApi;
   }
 
   private async ensureAlarmScheduled() {
@@ -53,7 +68,7 @@ class OwnerSpace extends SpaceObject<Env> {
     await this.ensureAlarmScheduled();
     const { pathname } = new URL(request.url);
     if (pathname === "/dump") return Response.json(this.space.dump());
-    if (pathname.startsWith("/api/")) return this.spaceApi(request);
+    if (pathname.startsWith("/api/")) return this.api(request);
     return super.fetch(request);
   }
 
@@ -79,7 +94,7 @@ class OwnerSpace extends SpaceObject<Env> {
       }
 
       try {
-        const res = await this.spaceApi(new Request("https://space/api/podcasts/poll-cron", { method: "POST" }));
+        const res = await this.api(new Request("https://space/api/podcasts/poll-cron", { method: "POST" }));
         if (res.status !== 501 && !res.ok) {
           console.error(`Podcast poll alarm answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
         }
