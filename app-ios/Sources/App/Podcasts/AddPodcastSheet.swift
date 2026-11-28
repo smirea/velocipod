@@ -225,11 +225,10 @@ struct SearchResultRow: View {
                         Image(systemName: "plus")
                             .font(.system(size: 20, weight: .semibold))
                             .foregroundStyle(Theme.podcastAccent)
-                            .frame(width: 28, height: 28)
+                            .frame(width: 24, height: 24)
                     }
                     .buttonStyle(.glass)
                     .buttonBorderShape(.circle)
-                    .controlSize(.large)
                     .accessibilityLabel("Subscribe to \(result.title)")
                 case .adding:
                     ProgressView()
