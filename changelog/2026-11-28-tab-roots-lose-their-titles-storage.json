@@ -1,0 +1,19 @@
+{
+	"title": "Tab roots lose their titles, Storage moves to Settings, and Podcasts lists only shows",
+	"description": "No downloaded badge anywhere. Smart playlists and Settings' Sync & Feedback section are gone.",
+	"tasks": [
+		{
+			"id": "60d5f760-7bf2-4059-89ee-9ac8e588bc31",
+			"title": "4 Audiobooks Feedback: remove downloaded icon, move storage, delete audiobooks, reposition search"
+		},
+		{
+			"id": "13409797-06b0-4d49-baa0-25020a4e3811",
+			"title": "4 Podcasts Feedback: remove playlists podcasts queue and smart playlist buttons"
+		},
+		{
+			"id": "a622800f-f3e3-437e-b9dd-98953ce67a23",
+			"title": "2 Settings Feedback: remove sync and feedback section"
+		}
+	],
+	"build": "2026.1129.52049"
+}
