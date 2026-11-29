@@ -126,8 +126,8 @@ struct EpisodeDetailView: View {
         if entry.episode.publishedAt > .distantPast {
             parts.append(entry.episode.publishedAt.formatted(date: .abbreviated, time: .omitted))
         }
-        if entry.episode.durationSeconds > 0 {
-            parts.append(Formatters.duration(entry.episode.durationSeconds))
+        if entry.durationSeconds > 0 {
+            parts.append(Formatters.duration(entry.durationSeconds))
         }
         if entry.episode.audioSizeBytes > 0 {
             parts.append(Formatters.bytes(entry.episode.audioSizeBytes))
@@ -156,13 +156,13 @@ struct EpisodeDetailView: View {
                 Label("You're offline and this episode isn't downloaded.", systemImage: "wifi.slash")
                     .font(AppFont.rowDetail)
                     .foregroundStyle(Theme.textSecondary)
-            } else if entry.isInProgress, entry.episode.durationSeconds > 0 {
+            } else if entry.isInProgress, entry.durationSeconds > 0 {
                 VStack(spacing: 4) {
-                    ProgressCapsule(progress: entry.positionSeconds / entry.episode.durationSeconds, tint: Theme.podcastAccent)
+                    ProgressCapsule(progress: entry.positionSeconds / entry.durationSeconds, tint: Theme.podcastAccent)
                     HStack {
-                        Text("\(Formatters.clock(entry.positionSeconds)) of \(Formatters.clock(entry.episode.durationSeconds))")
+                        Text("\(Formatters.clock(entry.positionSeconds)) of \(Formatters.clock(entry.durationSeconds))")
                         Spacer()
-                        Text(Formatters.remaining(entry.episode.durationSeconds - entry.positionSeconds, rate: speed))
+                        Text(Formatters.remaining(entry.durationSeconds - entry.positionSeconds, rate: speed))
                     }
                     .font(AppFont.time)
                     .foregroundStyle(Theme.textSecondary)

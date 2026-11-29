@@ -24,6 +24,9 @@ struct EpisodeEntry: Identifiable, Hashable, Sendable {
 
     var isInProgress: Bool { !isFinished && positionSeconds > 5 }
 
+    /// The downloaded file's measured length beats the feed's, which misses dynamically inserted ads.
+    var durationSeconds: Double { local?.trueDurationSeconds ?? episode.durationSeconds }
+
     func playableItem(settings: AppSettings) -> PlayableItem {
         .make(episode: episode, podcast: podcast, state: state, local: local, settings: settings)
     }
