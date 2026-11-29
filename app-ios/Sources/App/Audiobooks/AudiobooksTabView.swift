@@ -157,15 +157,17 @@ struct AudiobooksTabView: View {
         GlassEffectContainer(spacing: 10) {
             HStack(spacing: 10) {
                 SearchField(text: $query, prompt: "Title, author, narrator, series")
-                Button(layout == .list ? "Grid" : "List", systemImage: layout == .list ? "square.grid.2x2" : "list.bullet") {
+                Button {
                     withAnimation(.snappy) { layout = layout == .list ? .grid : .list }
+                } label: {
+                    Label(layout == .list ? "Grid" : "List", systemImage: layout == .list ? "square.grid.2x2" : "list.bullet")
+                        .labelStyle(.iconOnly)
+                        .font(.system(size: 17, weight: .medium))
+                        .frame(width: 44, height: 44)
+                        .contentShape(.circle)
                 }
-                .labelStyle(.iconOnly)
-                .font(.system(size: 17, weight: .medium))
-                .frame(width: 44, height: 44)
-                .contentShape(.circle)
-                .glassEffect(.regular.interactive(), in: .circle)
                 .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .circle)
                 .feedback("Layout Toggle", data: layout.rawValue)
             }
             .padding(.horizontal, Theme.margin)
