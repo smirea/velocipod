@@ -81,7 +81,7 @@ struct EpisodeDetailView: View {
                         session.addToQueue(item, playNext: false)
                     }
                     Button(entry.isFinished ? "Mark Unplayed" : "Mark Played", systemImage: entry.isFinished ? "circle" : "checkmark.circle") {
-                        MediaActions.setPlayed(!entry.isFinished, id: entry.id, kind: .episode, store: store)
+                        session.setPlayed(!entry.isFinished, id: entry.id, kind: .episode)
                     }
                 }
             }

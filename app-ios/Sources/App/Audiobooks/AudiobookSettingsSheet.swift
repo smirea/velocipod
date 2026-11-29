@@ -7,6 +7,7 @@ struct AudiobookSettingsSheet: View {
     let downloadCenter: DownloadCenter
 
     @Environment(LocalStore.self) private var store
+    @Environment(PlayerSession.self) private var session
     @Environment(\.dismiss) private var dismiss
     @Observe private var entry: AudiobookEntry?
     @Observe(AppSettings.current) private var settings
@@ -131,7 +132,7 @@ struct AudiobookSettingsSheet: View {
     private func progress(_ entry: AudiobookEntry) -> some View {
         Section("Progress") {
             Button(entry.isFinished ? "Mark as Unfinished" : "Mark as Finished", systemImage: entry.isFinished ? "arrow.uturn.backward.circle" : "checkmark.circle") {
-                AudiobookActions.setFinished(!entry.isFinished, id: bookId, store: store)
+                session.setPlayed(!entry.isFinished, id: bookId, kind: .audiobook)
             }
             if entry.isInProgress {
                 Button("Start Over", systemImage: "backward.end.circle") {

@@ -208,8 +208,7 @@ struct PodcastsTabView: View {
             ) {
                 store.edit(Podcast.self, id: podcast.id) { $0.isPinned.toggle() }
             }],
-            trailing: [SwipeAction.destructive("Unsubscribe") { unsubscribing = podcast }],
-            fullSwipe: true
+            trailing: [SwipeAction.destructive("Unsubscribe") { unsubscribing = podcast }]
         )
     }
 

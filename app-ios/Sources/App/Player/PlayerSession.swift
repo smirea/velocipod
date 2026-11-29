@@ -202,12 +202,41 @@ final class PlayerSession {
 
     func stop() {
         flushProgressToSync(isFinished: false)
+        unload()
+        pendingPlayItem = nil
+        pendingPlayRequestedAt = nil
+    }
+
+    /// Every Mark Played / Mark Finished goes through here. Finishing the loaded item ends it the way playing to
+    /// its end does: if it was playing the Queue continues, otherwise it unloads. Left loaded, its next flush
+    /// (a pause, backgrounding, loading another item) would save its old position back as unfinished progress.
+    func setPlayed(_ played: Bool, id: String, kind: MediaKind) {
+        let finishesLoaded = played && currentItem?.id == id
+        if finishesLoaded { finishedItemId = id }
+        store.updateMediaState(id: id, kind: kind) { state in
+            state.isFinished = played
+            state.finishedAt = played ? .now : nil
+            if played { state.positionSeconds = 0 }
+        }
+        guard played else { return }
+        store.modify(Playlist.self, id: Playlist.queueID) { queue in
+            queue.itemIds.removeAll { $0 == id }
+            queue.updatedAt = .now
+        }
+        store.write { db in
+            try db.execute(sql: "DELETE FROM local_playback_position WHERE media_id = ?", arguments: [id])
+        }
+        if finishesLoaded {
+            endFinishedItem(id, continues: isPlaying && continuousPlayback)
+        }
+    }
+
+    private func unload() {
         engine.stop()
         currentItem = nil
         isPlaying = false
         activeChapterTitle = nil
-        pendingPlayItem = nil
-        pendingPlayRequestedAt = nil
+        isNowPlayingPresented = false
         cancelSleepTimer()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
@@ -567,7 +596,7 @@ final class PlayerSession {
         let now = Date.now
 
         // High-frequency local-only position persistence every 5s (zero sync churn, minimal DB observer churn).
-        if snap.isPlaying && now.timeIntervalSince(lastLocalPositionWrite) >= 5.0 {
+        if snap.isPlaying && item.id != finishedItemId && now.timeIntervalSince(lastLocalPositionWrite) >= 5.0 {
             lastLocalPositionWrite = now
             store.saveLocalPosition(mediaId: item.id, positionSeconds: snap.currentTimeSeconds)
         }
@@ -604,21 +633,39 @@ final class PlayerSession {
             queue.updatedAt = .now
         }
 
-        if sleepTimer == .endOfItem {
-            sleepTimer = .off
-            engine.pause()
+        endFinishedItem(finished.id, continues: sleepTimer != .endOfItem && continuousPlayback)
+    }
+
+    private var continuousPlayback: Bool {
+        ((try? store.readBlocking { try AppSettings.current.fetch($0) }) ?? AppSettings()).playback.continuousPlayback
+    }
+
+    /// A finished item never stays loaded: the next playable Queue item replaces it, or the player unloads so the
+    /// mini player and Continue Listening drop it.
+    private func endFinishedItem(_ id: String, continues: Bool) {
+        guard continues else {
+            unload()
             return
         }
-
-        let settings = (try? store.readBlocking { try AppSettings.current.fetch($0) }) ?? AppSettings()
-        if settings.playback.continuousPlayback {
-            Task { await advanceQueue(after: finished.id) }
+        Task {
+            let next = await nextInQueue(after: id)
+            guard currentItem?.id == id else { return }
+            guard let next else {
+                unload()
+                return
+            }
+            // A downloaded next item replaces the finished one in place, keeping the audio session active so
+            // background playback continues; one that has to download first would leave the finished item showing.
+            if !FileManager.default.fileExists(atPath: LocalMedia.fileURL(mediaId: next.id, mediaKind: next.mediaKind).path) {
+                unload()
+            }
+            play(item: next)
         }
     }
 
-    private func advanceQueue(after finishedId: String) async {
+    private func nextInQueue(after finishedId: String) async -> PlayableItem? {
         let isOnline = downloads.isOnline
-        let nextItem: PlayableItem? = try? await store.read { db in
+        return try? await store.read { db in
             guard let queue = try Playlist.queue.fetch(db) else { return nil }
             let podcasts = try Podcast.fetchAll(db)
             let episodes = try Episode.fetchAll(db)
@@ -636,9 +683,6 @@ final class PlayerSession {
                 settings: settings
             )
             return PlaybackAvailability.nextInQueue(resolved, after: finishedId, localMedia: locals, isOnline: isOnline)
-        }
-        if let nextItem {
-            play(item: nextItem)
         }
     }
 

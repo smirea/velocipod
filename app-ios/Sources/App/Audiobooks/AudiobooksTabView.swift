@@ -76,6 +76,7 @@ struct AudiobooksTabView: View {
     var onPlayFrom: ((PlayableItem, Double) -> Void)?
 
     @Environment(LocalStore.self) private var store
+    @Environment(PlayerSession.self) private var session
     @Observe(AudiobookEntry.all, async: true) private var entries
     @Observe(AppSettings.current, async: true) private var settings
 
@@ -231,7 +232,13 @@ struct AudiobooksTabView: View {
             leading: [SwipeAction(title: "Play Next", systemImage: "text.line.first.and.arrowtriangle.forward", tint: Theme.accent) {
                 onQueueNext(entry.playableItem(settings: settings))
             }],
-            trailing: downloadSwipe(entry)
+            trailing: [SwipeAction(
+                title: entry.isFinished ? "Mark Unfinished" : "Mark Finished",
+                systemImage: entry.isFinished ? "arrow.uturn.backward" : "checkmark.circle",
+                tint: Theme.success
+            ) {
+                session.setPlayed(!entry.isFinished, id: entry.id, kind: .audiobook)
+            }] + downloadSwipe(entry)
         )
         .contextMenu { menu(entry) }
     }
@@ -274,7 +281,7 @@ struct AudiobooksTabView: View {
             downloadCenter.setPinned(!entry.isPinned, mediaId: entry.id, kind: .audiobook)
         }
         Button(entry.isFinished ? "Mark Unfinished" : "Mark Finished", systemImage: entry.isFinished ? "arrow.uturn.backward" : "checkmark.circle") {
-            AudiobookActions.setFinished(!entry.isFinished, id: entry.id, store: store)
+            session.setPlayed(!entry.isFinished, id: entry.id, kind: .audiobook)
         }
     }
 
@@ -544,19 +551,6 @@ struct NowPlayingGlyph: View {
 
 @MainActor
 enum AudiobookActions {
-    static func setFinished(_ finished: Bool, id: String, store: LocalStore) {
-        store.updateMediaState(id: id, kind: .audiobook) { state in
-            state.isFinished = finished
-            state.finishedAt = finished ? .now : nil
-            if finished { state.positionSeconds = 0 }
-        }
-        if finished {
-            store.write { db in
-                try db.execute(sql: "DELETE FROM local_playback_position WHERE media_id = ?", arguments: [id])
-            }
-        }
-    }
-
     static func setRating(_ rating: Int?, id: String, store: LocalStore) {
         store.updateMediaState(id: id, kind: .audiobook) { $0.rating = rating }
     }

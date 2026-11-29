@@ -44,23 +44,3 @@ struct EpisodeEntry: Identifiable, Hashable, Sendable {
         }
     }
 }
-
-@MainActor
-enum MediaActions {
-    /// Marking played also drops the item from the Queue, so Up Next never offers something already heard.
-    static func setPlayed(_ played: Bool, id: String, kind: MediaKind, store: LocalStore) {
-        store.updateMediaState(id: id, kind: kind) { state in
-            state.isFinished = played
-            state.finishedAt = played ? .now : nil
-            if played { state.positionSeconds = 0 }
-        }
-        guard played else { return }
-        store.modify(Playlist.self, id: Playlist.queueID) { queue in
-            queue.itemIds.removeAll { $0 == id }
-            queue.updatedAt = .now
-        }
-        store.write { db in
-            try db.execute(sql: "DELETE FROM local_playback_position WHERE media_id = ?", arguments: [id])
-        }
-    }
-}
