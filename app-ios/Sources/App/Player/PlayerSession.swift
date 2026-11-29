@@ -129,6 +129,8 @@ final class PlayerSession {
             return
         }
 
+        guard downloads.isOnline else { return }
+
         // Not downloaded yet: err on the side of downloading offline when on Wi-Fi or cellular allowed.
         let settings = (try? store.readBlocking { try AppSettings.current.fetch($0) }) ?? AppSettings()
         if downloads.onWiFi {
@@ -607,6 +609,7 @@ final class PlayerSession {
     }
 
     private func advanceQueue(after finishedId: String) async {
+        let isOnline = downloads.isOnline
         let nextItem: PlayableItem? = try? await store.read { db in
             guard let queue = try Playlist.queue.fetch(db) else { return nil }
             let podcasts = try Podcast.fetchAll(db)
@@ -624,7 +627,7 @@ final class PlayerSession {
                 localMedia: locals,
                 settings: settings
             )
-            return resolved.first(where: { $0.id != finishedId })
+            return PlaybackAvailability.nextInQueue(resolved, after: finishedId, localMedia: locals, isOnline: isOnline)
         }
         if let nextItem {
             play(item: nextItem)
