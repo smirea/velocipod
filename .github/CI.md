@@ -14,4 +14,4 @@ Swift jobs never boot a simulator. `package` runs `swift test` on the Mac, which
 
 Configure branch protection to require the generated job names you need. After renaming the default branch, update the workflow's push branch.
 
-The Worker deploys from a `master` push once every check passes. `workflows/testflight.yml` uploads a TestFlight build on `master` pushes that touch `app-ios/`, `scripts/secrets.ts`, or the workflow itself.
+The Worker deploys from a `master` push once every check passes. `workflows/testflight.yml` uploads a TestFlight build on `master` pushes that touch `app-ios/`, `scripts/ios-env.ts`, or the workflow itself.

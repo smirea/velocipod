@@ -16,7 +16,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { DEV_OWNER_TOKEN } from "../server/src/config";
 import { localBucket } from "../server/src/local-bucket";
-import { hashedId, parseDotenv, readEnv, readOverride } from "./lib";
+import { envValues, hashedId } from "./lib";
 
 const REPO = resolve(import.meta.dir, "..");
 const DATA_DIR = join(REPO, ".data");
@@ -340,8 +340,7 @@ async function postJson(url: string, token: string, body: unknown) {
 }
 
 function localTarget(): Target {
-  const port = readOverride(REPO)?.API_PORT ?? parseDotenv(readFileSync(join(REPO, ".env"), "utf8")).API_PORT;
-  if (!port) throw new Error(`No API_PORT in ${REPO}/.env.override or .env`);
+  const port = envValues(undefined, ["API_PORT"]).API_PORT!;
   const token = process.env.OWNER_TOKEN?.trim() || DEV_OWNER_TOKEN;
   const root = join(DATA_DIR, `${basename(REPO)}.sqlite.media`);
   const bucket = localBucket(root);
@@ -389,9 +388,7 @@ async function r2Credentials(accountId: string, apiToken: string) {
 }
 
 async function prodTarget(): Promise<Target> {
-  const values = readEnv("prod");
-  const missing = ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "PROD_API_URL", "PROD_OWNER_TOKEN"].filter((k) => !values[k]);
-  if (missing.length) throw new Error(`Not set in env-manager prod: ${missing.join(", ")}`);
+  const values = envValues("prod", ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "PROD_API_URL", "PROD_OWNER_TOKEN"]);
   const accountId = values.CLOUDFLARE_ACCOUNT_ID!;
   const creds = await r2Credentials(accountId, values.CLOUDFLARE_API_TOKEN!);
   const s3 = new Bun.S3Client({

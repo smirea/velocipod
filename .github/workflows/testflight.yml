@@ -10,7 +10,7 @@ on:
     branches: [master]
     paths:
       - app-ios/**
-      - scripts/secrets.ts
+      - scripts/ios-env.ts
       - .github/workflows/testflight.yml
   workflow_dispatch:
 
@@ -74,7 +74,7 @@ jobs:
           fi
           # First-parent diffs, so a merge commit counts the files it brought onto master. Keep in sync with `paths`.
           touched=$(git log --first-parent --diff-merges=first-parent --name-only --pretty=format: "${GITHUB_SHA}..${head}" \
-            | grep -E '^(app-ios/|scripts/secrets\.ts$|\.github/workflows/testflight\.yml$)' || true)
+            | grep -E '^(app-ios/|scripts/ios-env\.ts$|\.github/workflows/testflight\.yml$)' || true)
           if [ -n "$touched" ]; then
             printf 'master is %s, and a newer commit touches the app, so its run archives:\n%s\n' "$head" "$touched"
             echo "build=false" >> "$GITHUB_OUTPUT"

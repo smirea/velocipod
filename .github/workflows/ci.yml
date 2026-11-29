@@ -168,6 +168,6 @@ jobs:
             exit 1
           fi
       - name: Required Worker secrets
-        run: bun scripts/secrets.ts verify
+        run: bun scripts/verify-secrets.ts
       - name: Deploy
         run: bunx wrangler deploy

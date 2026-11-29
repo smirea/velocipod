@@ -29,7 +29,7 @@
 
 - `shared/db/schema.ts`: Single source of truth for synced tables (Drizzle + `sync-engine/schema`). Catalog tables (`audiobooks`, `episodes`) are split from user-owned `media_state` so catalog re-imports/polls never overwrite playback progress or overrides. After changing it, run `bun run generate` and commit `app-ios/Sources/Core/Sync/Generated/SyncSchema.swift`.
 - `server/`: Shared HTTP router (`api.ts`), local Bun dev server (`index.ts` over `.data/<checkout>.sqlite` + local disk bucket with HTTP `Range`), and Cloudflare Worker + `Space` Durable Object (`worker.ts`, declarative config in `wrangler.jsonc`). Only two environments exist: local dev and production (`velocipod.stf.lol`).
-- `scripts/`: `generate.ts`, `check-generated.ts`, `secrets.ts`, `audiobooks.ts` (direct R2 S3 multipart ingestion + `ffmpeg ebur128` LUFS + `library.json` seed), `import-opml.ts`, `wrangler-dev.ts`.
+- `scripts/`: `generate.ts`, `check-generated.ts`, `ios-env.ts` and `testflight.ts` (they read the environment `env-manager run --env prod` gives them), `verify-secrets.ts` (CI's check that the Worker has its required secrets), `audiobooks.ts` (direct R2 S3 multipart ingestion + `ffmpeg ebur128` LUFS + `library.json` seed), `import-opml.ts`, `wrangler-dev.ts`.
 - `app-ios/`: iPhone-only SwiftUI app (`IPHONEOS_DEPLOYMENT_TARGET = 27.0`, `TARGETED_DEVICE_FAMILY = 1`), Swift 6, GRDB + SyncEngine + Feedback.
 - Environment variables live in root `.env` (`env-manager` project `velocipod`, `dev` and `prod` environments). Targets: `server`, `app-ios` (`Config/LocalSecrets.xcconfig` + `Config/check-env.sh`), `scripts`.
 
@@ -45,7 +45,7 @@
 
 # TestFlight
 
-- `.github/workflows/testflight.yml` archives Release on the `xcode-27` runner and uploads to App Store Connect on every push to `master` touching `app-ios/**`, `scripts/secrets.ts`, or the workflow (10-minute debounce on push; `gh workflow run testflight.yml` runs immediately). The internal group `me` has access to all builds.
+- `.github/workflows/testflight.yml` archives Release on the `xcode-27` runner and uploads to App Store Connect on every push to `master` touching `app-ios/**`, `scripts/ios-env.ts`, or the workflow (10-minute debounce on push; `gh workflow run testflight.yml` runs immediately). The internal group `me` has access to all builds.
 - `app-ios/scripts/archive` archives Release unsigned (`CODE_SIGNING_ALLOWED=NO`), expands `$(AppIdentifierPrefix)` in `Config/App.entitlements`, ad-hoc signs `App.app` to preserve `keychain-access-groups`, and signs/uploads in `xcodebuild -exportArchive` with the App Store Connect API key (`ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY_B64` in `env-manager` `prod`).
 - Build numbers use UTC `year.MMdd.HHmmss`; raise `MARKETING_VERSION` in `app-ios/Config/Base.xcconfig` only for a new version.
 - App Store Connect rejects builds using undeclared required-reason APIs: keep `app-ios/Sources/App/PrivacyInfo.xcprivacy` updated whenever adding calls to `UserDefaults`, disk space, file timestamps, or boot time.

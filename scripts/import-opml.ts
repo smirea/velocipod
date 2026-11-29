@@ -8,11 +8,10 @@
  * keeps calling `/api/podcasts/refresh` until every new feed has been fetched once.
  */
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { DEV_OWNER_TOKEN } from "../server/src/config";
 import env from "./env";
-import { parseDotenv, readEnv, readOverride } from "./lib";
+import { envValues } from "./lib";
 
 type PollResult = { podcastId: string; title: string; status: string; added: number; error?: string };
 type PollResponse = { polled: PollResult[]; pending: number };
@@ -34,14 +33,10 @@ if (values.env !== "local" && values.env !== "prod") {
 
 function target(): { url: string; token: string } {
   if (values.env === "prod") {
-    const token = env.PROD_OWNER_TOKEN ?? readEnv("prod").OWNER_TOKEN;
-    if (!token) throw new Error("No prod OWNER_TOKEN in env-manager velocipod prod");
+    const token = env.PROD_OWNER_TOKEN ?? envValues("prod", ["OWNER_TOKEN"]).OWNER_TOKEN!;
     return { url: env.PROD_API_URL, token };
   }
-  const root = join(import.meta.dir, "..");
-  const url =
-    readOverride(root)?.API_URL ?? parseDotenv(readFileSync(join(root, ".env"), "utf8")).API_URL;
-  if (!url) throw new Error("No API_URL in .env.override or .env");
+  const url = envValues(undefined, ["API_URL"]).API_URL!;
   return { url, token: process.env.OWNER_TOKEN || DEV_OWNER_TOKEN };
 }
 

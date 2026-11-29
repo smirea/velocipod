@@ -16,12 +16,12 @@
     "start:ios": "bun app-ios/scripts/run",
     "env:generate": "env-manager gen --local",
     "generate": "bun scripts/generate.ts",
-    "env:ios": "bun scripts/secrets.ts ios",
-    "secrets:push": "bun scripts/secrets.ts push",
-    "secrets:github": "bun scripts/secrets.ts github",
-    "secrets:check": "bun scripts/secrets.ts check",
-    "deploy": "bun scripts/secrets.ts deploy",
-    "testflight": "bun scripts/secrets.ts testflight",
+    "env:ios": "env-manager run --env prod -- bun scripts/ios-env.ts",
+    "secrets:push": "env-manager sync cloudflare prod",
+    "secrets:github": "env-manager sync github prod",
+    "secrets:check": "env-manager sync cloudflare prod --check && env-manager sync github prod --check",
+    "deploy": "env-manager run --env prod --only CLOUDFLARE_API_TOKEN,CLOUDFLARE_ACCOUNT_ID -- bunx wrangler deploy",
+    "testflight": "env-manager run --env prod -- bun scripts/testflight.ts",
     "audiobooks": "bun scripts/audiobooks.ts"
   },
   "dependencies": {

@@ -3,7 +3,7 @@
 # Usage: ./scripts/archive [--export-only]
 # Needs ASC_KEY_ID, ASC_ISSUER_ID, and ASC_KEY_PATH (the AuthKey_<id>.p8 file, kept outside the repo). On this Mac,
 # `bun run testflight` supplies them from env-manager prod. Release's API_URL and OWNER_TOKEN come from
-# `bun run env:ios`: env-manager prod locally, the process environment in CI.
+# `scripts/ios-env.ts`: under env-manager prod locally (`bun run env:ios`), from the process environment in CI.
 # BUILD_NUMBER overrides the build number, which defaults to the current UTC time as year.MMdd.HHmmss: always higher,
 # and within CFBundleVersion's three period-separated integers with a first integer of at most four digits.
 set -euo pipefail
@@ -55,7 +55,8 @@ cat > "$options" <<PLIST
 </plist>
 PLIST
 
-bun run --cwd .. env:ios
+# CI has no env-manager: the workflow's environment already holds Release's settings.
+if [ -n "${GITHUB_ACTIONS:-}" ]; then bun ../scripts/ios-env.ts; else bun run --cwd .. env:ios; fi
 bun scripts/own-packages.ts .build/SourcePackages
 
 echo "Archiving build $build_number"
