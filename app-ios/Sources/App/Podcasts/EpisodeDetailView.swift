@@ -181,7 +181,7 @@ struct EpisodeDetailView: View {
                     .secondaryPill()
                     .accessibilityLabel("Cancel download, \(Int(progress * 100)) percent")
                 } else if entry.isDownloaded {
-                    Button("Remove", systemImage: "arrow.down.circle.fill") {
+                    Button("Remove", systemImage: "trash") {
                         downloadCenter.removeLocalFile(mediaId: entry.id, kind: .episode)
                     }
                     .secondaryPill()

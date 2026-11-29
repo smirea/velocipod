@@ -52,7 +52,6 @@ struct RootView: View {
     @State private var selectedTab: AppTab = .listen
     @State private var listenPath = NavigationPath()
     @State private var podcastsPath = NavigationPath()
-    @State private var showingNewPlaylist = false
     @State private var presentedPDF: PresentedPDF?
     @State private var pdfError: String?
 
@@ -78,7 +77,6 @@ struct RootView: View {
                         session: session,
                         downloadCenter: downloadCenter,
                         onOpenPlaylist: { playlist in listenPath.append(ListenRoute.playlist(playlist.id)) },
-                        onCreatePlaylist: { showingNewPlaylist = true },
                         onJumpToTab: { tab in selectedTab = tab }
                     ) { item, size in
                         CoverArtworkView(
@@ -153,9 +151,6 @@ struct RootView: View {
                     openCompanionPDF(bookId: bookId, pdfKey: pdfKey, title: title)
                 }
             )
-        }
-        .sheet(isPresented: $showingNewPlaylist) {
-            SmartPlaylistEditorSheet(playlist: nil)
         }
         .sheet(item: $presentedPDF) { pdf in
             PDFViewerSheet(url: pdf.url, title: pdf.title)

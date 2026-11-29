@@ -7,11 +7,10 @@ struct ListenTabView<Artwork: View>: View {
     let session: PlayerSession
     let downloadCenter: DownloadCenter
     let onOpenPlaylist: (Playlist) -> Void
-    let onCreatePlaylist: () -> Void
     let onJumpToTab: (AppTab) -> Void
     @ViewBuilder let artwork: (PlayableItem, CGFloat) -> Artwork
 
-    @Observe(Playlist.all, async: true) private var playlists
+    @Observe(Playlist.builtIn, async: true) private var playlists
     @Observe(Audiobook.summaries, async: true) private var audiobooks
     @Observe(Episode.summaries, async: true) private var episodes
     @Observe(Podcast.all, async: true) private var podcasts
@@ -131,17 +130,7 @@ struct ListenTabView<Artwork: View>: View {
             .padding(.top, 8)
             .padding(.bottom, 32)
         }
-        .screenTitle("Listen")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    onCreatePlaylist()
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .accessibilityLabel("New Smart Playlist")
-            }
-        }
+        .tabRoot("Listen", hidesNavigationBar: true)
         .feedback(self)
     }
 

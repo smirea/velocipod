@@ -40,7 +40,7 @@ struct LocalStoreTests {
         let fetchedBook = try store.readBlocking { try Audiobook.fetchOne($0, key: "B009PRJ6BS") }
         let fetchedState = try store.readBlocking { try MediaState.fetchOne($0, key: "B009PRJ6BS") }
         let fetchedLocal = try store.readBlocking { try LocalMedia.fetchOne($0, key: "B009PRJ6BS") }
-        let playlists = try store.readBlocking { try Playlist.all.fetch($0) }
+        let playlists = try store.readBlocking { try Playlist.builtIn.fetch($0) }
 
         #expect(fetchedBook?.title == "Antifragile")
         #expect(fetchedBook?.integratedLufs == -18.5)

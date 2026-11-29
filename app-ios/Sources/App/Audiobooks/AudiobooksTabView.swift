@@ -43,8 +43,6 @@ struct AudiobookRoute: Hashable {
     let id: String
 }
 
-struct StorageRoute: Hashable {}
-
 /// `"A Song of Ice and Fire #2"` → name + position, so series sort by reading order.
 struct SeriesTag: Hashable {
     let name: String
@@ -109,20 +107,8 @@ struct AudiobooksTabView: View {
             .padding(.bottom, 24)
         }
         .scrollDismissesKeyboard(.immediately)
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Title, author, narrator, series")
-        .screenTitle("Audiobooks")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(layout == .list ? "Grid" : "List", systemImage: layout == .list ? "square.grid.2x2" : "list.bullet") {
-                    withAnimation(.snappy) { layout = layout == .list ? .grid : .list }
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink(value: StorageRoute()) {
-                    Label("Storage", systemImage: "internaldrive")
-                }
-            }
-        }
+        .safeAreaBar(edge: .top) { header }
+        .tabRoot("Audiobooks", hidesNavigationBar: true)
         .navigationDestination(for: AudiobookRoute.self) { route in
             AudiobookDetailView(
                 bookId: route.id,
@@ -133,9 +119,6 @@ struct AudiobooksTabView: View {
                 onQueueNext: onQueueNext,
                 onPlayFrom: onPlayFrom
             )
-        }
-        .navigationDestination(for: StorageRoute.self) { _ in
-            StorageManagerView(downloadCenter: downloadCenter)
         }
         .onAppear {
             if filter == .inProgress, !entries.isEmpty, !entries.contains(where: \.isInProgress) { filter = .all }
@@ -166,6 +149,29 @@ struct AudiobooksTabView: View {
             return filtered.sorted { ($0.local?.downloadedAt ?? .distantPast) > ($1.local?.downloadedAt ?? .distantPast) }
         default:
             return filtered
+        }
+    }
+
+    /// Search and the layout toggle share the top row in place of a navigation bar (AGENTS.md › UX › Tab roots).
+    private var header: some View {
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
+                SearchField(text: $query, prompt: "Title, author, narrator, series")
+                Button {
+                    withAnimation(.snappy) { layout = layout == .list ? .grid : .list }
+                } label: {
+                    Label(layout == .list ? "Grid" : "List", systemImage: layout == .list ? "square.grid.2x2" : "list.bullet")
+                        .labelStyle(.iconOnly)
+                        .font(.system(size: 17, weight: .medium))
+                        .frame(width: 44, height: 44)
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .feedback("Layout Toggle", data: layout.rawValue)
+            }
+            .padding(.horizontal, Theme.margin)
+            .padding(.vertical, 6)
         }
     }
 
@@ -437,12 +443,8 @@ struct AudiobookCard: View {
         VStack(alignment: .leading, spacing: 6) {
             CoverArtworkView(audiobook: entry.book, downloadCenter: downloadCenter, cornerRadius: Theme.cornerRadius, targetPixels: 360)
                 .overlay(alignment: .topTrailing) {
-                    if entry.isDownloaded || entry.isPinned || entry.local?.state == .downloading || entry.local?.state == .failed {
-                        DownloadStatusIcon(entry: entry, progressSlot: downloadCenter.progressSlot(for: entry.id))
-                            .padding(6)
-                            .background(Color.black.opacity(0.65), in: .circle)
-                            .padding(6)
-                    }
+                    DownloadStatusIcon(entry: entry, progressSlot: downloadCenter.progressSlot(for: entry.id), onArtwork: true)
+                        .padding(6)
                 }
                 .overlay(alignment: .bottomLeading) {
                     if isActive { NowPlayingGlyph(isPlaying: isPlaying).padding(8) }
@@ -503,11 +505,25 @@ struct ProgressCapsule: View {
     }
 }
 
+/// Only in-flight, failed, and Keep Offline: "downloaded" is implied and never gets a badge.
 struct DownloadStatusIcon: View {
     let entry: AudiobookEntry
     let progressSlot: DownloadProgressSlot
+    var onArtwork = false
 
     var body: some View {
+        if progressSlot.fraction != nil || entry.isPinned || entry.local?.state == .failed {
+            if onArtwork {
+                icon
+                    .padding(6)
+                    .background(Color.black.opacity(0.65), in: .circle)
+            } else {
+                icon
+            }
+        }
+    }
+
+    private var icon: some View {
         Group {
             if let progress = progressSlot.fraction {
                 ProgressView(value: progress)
@@ -519,10 +535,6 @@ struct DownloadStatusIcon: View {
                 Image(systemName: "pin.fill")
                     .foregroundStyle(Theme.audiobookAccent)
                     .accessibilityLabel(entry.isDownloaded ? "Kept offline" : "Will download")
-            } else if entry.isDownloaded {
-                Image(systemName: "arrow.down.circle.fill")
-                    .foregroundStyle(Theme.success)
-                    .accessibilityLabel("Downloaded")
             } else if entry.local?.state == .failed {
                 Image(systemName: "exclamationmark.circle.fill")
                     .foregroundStyle(Theme.destructive)

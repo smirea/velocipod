@@ -28,8 +28,18 @@ extension View {
             .font(AppFont.chip)
     }
 
-    func screenTitle(_ title: String) -> some View {
-        navigationTitle(title).toolbarTitleDisplayMode(.inlineLarge)
+    /// Tab roots show no title: the selected tab already names the screen (AGENTS.md › UX › Tab roots). The title
+    /// stays set for back buttons, VoiceOver, and Feedback's location.
+    @ViewBuilder
+    func tabRoot(_ title: String, hidesNavigationBar: Bool = false) -> some View {
+        let titled = navigationTitle(title)
+            .toolbarTitleDisplayMode(.inline)
+            .toolbar(removing: .title)
+        if hidesNavigationBar {
+            titled.toolbarVisibility(.hidden, for: .navigationBar)
+        } else {
+            titled
+        }
     }
 
     func detailTitle(_ title: String, subtitle: String? = nil) -> some View {

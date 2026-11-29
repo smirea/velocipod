@@ -206,7 +206,7 @@ struct AudiobookDetailView: View {
                     .secondaryPill()
                     .accessibilityLabel("Cancel download, \(Int(progress * 100)) percent")
                 } else if entry.isDownloaded {
-                    Button("Remove", systemImage: "arrow.down.circle.fill") { confirmsOffload = true }
+                    Button("Remove", systemImage: "trash") { confirmsOffload = true }
                         .secondaryPill()
                         .accessibilityLabel("Remove download")
                 } else {

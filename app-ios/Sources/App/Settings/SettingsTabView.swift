@@ -13,7 +13,6 @@ struct SettingsTabView<StorageDestination: View>: View {
     @Observe(Audiobook.summaries, async: true) private var audiobooks
     @Observe(Podcast.subscribed, async: true) private var subscribedPodcasts
 
-    @State private var isSyncing = false
     @State private var isMaintainingStorage = false
 
     var body: some View {
@@ -144,7 +143,7 @@ struct SettingsTabView<StorageDestination: View>: View {
                 } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Manage Storage & Budget")
+                            Text("Storage")
                             Text("\(downloadedItems.count) offline · \(Formatters.bytes(downloadedBytes))")
                                 .font(AppFont.rowDetail)
                                 .foregroundStyle(Theme.textSecondary)
@@ -214,58 +213,8 @@ struct SettingsTabView<StorageDestination: View>: View {
                         .font(AppFont.time)
                 }
             }
-
-            Section("Sync & Feedback") {
-                LabeledContent("Server") {
-                    Text(AppEnvironment.apiURL.host() ?? AppEnvironment.apiURL.absoluteString)
-                        .font(AppFont.time)
-                        .foregroundStyle(Theme.textSecondary)
-                }
-                LabeledContent("Sync Cursor") {
-                    Text("#\(store.syncPosition.cursor) · \(store.syncPosition.space)")
-                        .font(AppFont.time)
-                        .foregroundStyle(Theme.textSecondary)
-                }
-                if let lastSync = store.lastSyncedAt {
-                    LabeledContent("Last Synced") {
-                        Text(lastSync, style: .relative)
-                            .font(AppFont.rowDetail)
-                            .foregroundStyle(Theme.textSecondary)
-                    }
-                }
-                if store.pendingWrites > 0 {
-                    LabeledContent("Pending Writes") {
-                        Text("\(store.pendingWrites)")
-                            .font(AppFont.time)
-                            .foregroundStyle(Theme.warning)
-                    }
-                }
-
-                Button {
-                    guard !isSyncing else { return }
-                    isSyncing = true
-                    Task {
-                        await store.client.sync()
-                        isSyncing = false
-                    }
-                } label: {
-                    HStack {
-                        Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
-                        Spacer()
-                        if isSyncing {
-                            ProgressView().controlSize(.small)
-                        }
-                    }
-                }
-
-                Button {
-                    Feedback.present()
-                } label: {
-                    Label("Send Feedback", systemImage: "bubble.left.and.exclamationmark.bubble.right")
-                }
-            }
         }
-        .screenTitle("Settings")
+        .tabRoot("Settings", hidesNavigationBar: true)
         .feedback(self)
     }
 
