@@ -55,6 +55,9 @@ cat > "$options" <<PLIST
 </plist>
 PLIST
 
+# The Bundle Changelog build phase names each entry's build from the testflight/<build> tags CI pushes.
+[ -n "${GITHUB_ACTIONS:-}" ] || git fetch --quiet --tags origin
+
 # CI has no env-manager: the workflow's environment already holds Release's settings.
 if [ -n "${GITHUB_ACTIONS:-}" ]; then bun ../scripts/ios-env.ts; else bun run --cwd .. env:ios; fi
 bun scripts/own-packages.ts .build/SourcePackages

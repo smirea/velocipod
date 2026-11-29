@@ -1,0 +1,11 @@
+{
+	"title": "Relaunch restores what you last played, and headphone controls follow your skip settings",
+	"description": "Next and previous change chapters in audiobooks. Every pause, even one iOS makes, saves progress and arms Smart Resume.",
+	"tasks": [
+		{
+			"id": "0c57866f-70de-4115-a75c-3cd7dca74b2c",
+			"title": "1 Listen Feedback: remember last playing state and bluetooth controls"
+		}
+	],
+	"build": "2026.1128.235525"
+}

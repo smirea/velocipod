@@ -31,3 +31,6 @@ pre-push:
   commands:
     not-bare:
       run: bun --no-env-file scripts/check-not-bare.ts
+    # The same check as CI's "Changelog entry" job, so a missing entry fails before the PR opens.
+    changelog:
+      run: bun --no-env-file scripts/changelog.ts check --base "$(git merge-base HEAD origin/master)"

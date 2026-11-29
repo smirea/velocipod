@@ -1,0 +1,5 @@
+{
+	"title": "Offline, the Queue skips to the next downloaded item instead of stalling",
+	"description": "An item played to its end stays finished instead of reading as in progress.",
+	"build": "2026.1129.3951"
+}
