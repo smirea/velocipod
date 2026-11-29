@@ -178,7 +178,7 @@ final class DownloadCenter: DownloadCenterProtocol {
     #endif
 
     func canPlay(_ local: LocalMedia?) -> Bool {
-        isOnline || local?.state == .downloaded
+        PlaybackAvailability.canStart(local, isOnline: isOnline)
     }
 
     private func prepareDirectories() {

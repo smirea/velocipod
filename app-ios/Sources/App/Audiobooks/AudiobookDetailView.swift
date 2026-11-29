@@ -349,11 +349,14 @@ struct AudiobookDetailView: View {
         if bookmarks.isEmpty {
             ContentUnavailableView("No Bookmarks", systemImage: "bookmark", description: Text("Add bookmarks from the Now Playing screen."))
         } else {
+            let canPlay = downloadCenter.canPlay(entry.local)
             LazyVStack(spacing: 0) {
                 ForEach(bookmarks) { bookmark in
                     BookmarkRow(bookmark: bookmark, chapter: entry.chapterIndex(at: bookmark.positionSeconds).map { entry.book.chapters[$0].title }) {
                         play(entry, from: bookmark.positionSeconds)
                     }
+                    .disabled(!canPlay)
+                    .unavailable(!canPlay)
                     .background(Theme.background)
                     .rowSwipeActions(trailing: [SwipeAction.destructive("Delete Bookmark") {
                         store.delete(Bookmark.self, id: bookmark.id)

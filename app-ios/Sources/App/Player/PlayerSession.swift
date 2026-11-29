@@ -51,6 +51,9 @@ final class PlayerSession {
 
     /// Smart Resume tracking.
     @ObservationIgnored private var pausedAt: Date?
+    /// The item that just played to its end. The stop that follows (the end-of-item pause, or loading the next
+    /// Queue item) must not save its end position as unfinished progress, or it reads as in progress again.
+    @ObservationIgnored private var finishedItemId: String?
     @ObservationIgnored private var lastLocalPositionWrite = Date.distantPast
     @ObservationIgnored private var lastSyncedPositionWrite = Date.distantPast
     @ObservationIgnored private var lastSyncedSmartSpeedSaved: Double = 0
@@ -128,6 +131,8 @@ final class PlayerSession {
             Task { await loadAndStart(item: item, fileURL: fileURL, startAt: overrideSeconds, autoplay: true) }
             return
         }
+
+        guard downloads.isOnline else { return }
 
         // Not downloaded yet: err on the side of downloading offline when on Wi-Fi or cellular allowed.
         let settings = (try? store.readBlocking { try AppSettings.current.fetch($0) }) ?? AppSettings()
@@ -210,6 +215,7 @@ final class PlayerSession {
     func seek(to seconds: Double, recordUndo: Bool = true, bypassSkipAtStart: Bool = true) {
         guard let item = currentItem else { return }
         let clamped = max(0, min(item.durationSeconds, seconds))
+        finishedItemId = nil
         let previous = snapshot.currentTimeSeconds
         if recordUndo && abs(clamped - previous) >= 30 {
             armUndoSeek(from: previous)
@@ -521,7 +527,10 @@ final class PlayerSession {
             self.snapshot = snap
             if self.isPlaying != snap.isPlaying {
                 self.isPlaying = snap.isPlaying
-                if snap.isPlaying { self.pausedAt = nil }
+                if snap.isPlaying {
+                    self.pausedAt = nil
+                    self.finishedItemId = nil
+                }
                 self.updateNowPlayingInfo()
             }
             self.handleTick(snap)
@@ -587,6 +596,7 @@ final class PlayerSession {
     private func handleItemFinished() {
         guard let finished = currentItem else { return }
         flushProgressToSync(isFinished: true)
+        finishedItemId = finished.id
 
         // Remove from Queue if present.
         store.modify(Playlist.self, id: Playlist.queueID) { queue in
@@ -607,6 +617,7 @@ final class PlayerSession {
     }
 
     private func advanceQueue(after finishedId: String) async {
+        let isOnline = downloads.isOnline
         let nextItem: PlayableItem? = try? await store.read { db in
             guard let queue = try Playlist.queue.fetch(db) else { return nil }
             let podcasts = try Podcast.fetchAll(db)
@@ -624,7 +635,7 @@ final class PlayerSession {
                 localMedia: locals,
                 settings: settings
             )
-            return resolved.first(where: { $0.id != finishedId })
+            return PlaybackAvailability.nextInQueue(resolved, after: finishedId, localMedia: locals, isOnline: isOnline)
         }
         if let nextItem {
             play(item: nextItem)
@@ -648,7 +659,7 @@ final class PlayerSession {
     }
 
     private func flushProgressToSync(isFinished: Bool) {
-        guard let item = currentItem else { return }
+        guard let item = currentItem, isFinished || item.id != finishedItemId else { return }
         lastSyncedPositionWrite = .now
         let pos = isFinished ? 0 : snapshot.currentTimeSeconds
         let savedDelta = max(0, snapshot.smartSpeedSavedSeconds - lastSyncedSmartSpeedSaved)
