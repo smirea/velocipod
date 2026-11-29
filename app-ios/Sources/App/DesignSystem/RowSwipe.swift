@@ -15,15 +15,15 @@ struct SwipeAction: Identifiable {
 }
 
 extension View {
-    func rowSwipeActions(leading: [SwipeAction] = [], trailing: [SwipeAction] = [], fullSwipe: Bool = false) -> some View {
-        modifier(RowSwipe(leading: leading, trailing: trailing, fullSwipe: fullSwipe))
+    /// The first action on each side sits at that edge and is what a full swipe runs, as in Mail.
+    func rowSwipeActions(leading: [SwipeAction] = [], trailing: [SwipeAction] = []) -> some View {
+        modifier(RowSwipe(leading: leading, trailing: trailing))
     }
 }
 
 private struct RowSwipe: ViewModifier {
     let leading: [SwipeAction]
     let trailing: [SwipeAction]
-    let fullSwipe: Bool
 
     @State private var offset: CGFloat = 0
     @State private var resting: CGFloat = 0
@@ -95,11 +95,8 @@ private struct RowSwipe: ViewModifier {
         if leading.isEmpty { x = min(x, 0) }
         if trailing.isEmpty { x = max(x, 0) }
         let limit = limit(x)
-        if !fullSwipe, abs(x) > limit {
-            x = (x < 0 ? -1 : 1) * (limit + (abs(x) - limit) * 0.2)
-        }
         offset = x
-        armed = fullSwipe && abs(x) > max(width * 0.55, limit + 40)
+        armed = abs(x) > max(width * 0.55, limit + 40)
     }
 
     private func settle(_ translation: CGFloat, velocity: CGFloat) {

@@ -31,6 +31,7 @@ struct PodcastArtwork: View {
 /// Tapping the row opens its details; the artwork is the quick play control.
 struct EpisodeRow: View {
     @Environment(LocalStore.self) private var store
+    @Environment(PlayerSession.self) private var session
     @Environment(DownloadCenter.self) private var downloadCenter
     @Environment(\.openMedia) private var openMedia
 
@@ -118,8 +119,7 @@ struct EpisodeRow: View {
         .accessibilityAction(named: isPlaying ? "Pause" : "Play") { if canPlay { onPlay() } }
         .rowSwipeActions(
             leading: [SwipeAction(title: "Play Next", systemImage: "text.line.first.and.arrowtriangle.forward", tint: Theme.accent, action: onQueueNext)],
-            trailing: trailingActions,
-            fullSwipe: true
+            trailing: trailingActions
         )
         .feedback(self)
     }
@@ -170,7 +170,7 @@ struct EpisodeRow: View {
     }
 
     private func togglePlayed() {
-        MediaActions.setPlayed(!isPlayed, id: item.id, kind: item.mediaKind, store: store)
+        session.setPlayed(!isPlayed, id: item.id, kind: item.mediaKind)
     }
 }
 

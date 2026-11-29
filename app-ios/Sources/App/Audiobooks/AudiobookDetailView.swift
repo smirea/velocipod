@@ -11,6 +11,7 @@ struct AudiobookDetailView: View {
     var onPlayFrom: ((PlayableItem, Double) -> Void)?
 
     @Environment(LocalStore.self) private var store
+    @Environment(PlayerSession.self) private var session
     @Observe private var entry: AudiobookEntry?
     @Observe private var bookmarks: [Bookmark]
     @Observe(AppSettings.current) private var settings
@@ -111,7 +112,7 @@ struct AudiobookDetailView: View {
                         onQueueNext(entry.playableItem(settings: settings))
                     }
                     Button(entry.isFinished ? "Mark Unfinished" : "Mark Finished", systemImage: entry.isFinished ? "arrow.uturn.backward" : "checkmark.circle") {
-                        AudiobookActions.setFinished(!entry.isFinished, id: book.id, store: store)
+                        session.setPlayed(!entry.isFinished, id: book.id, kind: .audiobook)
                     }
                 }
             }

@@ -274,14 +274,7 @@ struct ListenTabView<Artwork: View>: View {
                         session.addToQueue(item, playNext: true)
                     },
                 ],
-                trailing: [
-                    SwipeAction(title: "Remove from Queue", systemImage: "minus.circle", tint: Theme.warning) {
-                        store.modify(Playlist.self, id: Playlist.queueID) {
-                            $0.itemIds.removeAll { $0 == item.id }
-                            $0.updatedAt = .now
-                        }
-                    },
-                ] + trailingActions(for: item, local: local)
+                trailing: trailingActions(for: item, local: local, removeFromQueue: true)
             )
             .feedback("QueueItem", data: item.title)
     }
@@ -388,12 +381,22 @@ struct ListenTabView<Artwork: View>: View {
         .padding(.horizontal, Theme.margin)
     }
 
-    private func trailingActions(for item: PlayableItem, local: LocalMedia?) -> [SwipeAction] {
+    private func trailingActions(for item: PlayableItem, local: LocalMedia?, removeFromQueue: Bool = false) -> [SwipeAction] {
         var actions: [SwipeAction] = [
             SwipeAction(title: "Mark Finished", systemImage: "checkmark.circle", tint: Theme.success) {
-                MediaActions.setPlayed(true, id: item.id, kind: item.mediaKind, store: store)
+                session.setPlayed(true, id: item.id, kind: item.mediaKind)
             },
         ]
+        if removeFromQueue {
+            actions.append(
+                SwipeAction(title: "Remove from Queue", systemImage: "minus.circle", tint: Theme.warning) {
+                    store.modify(Playlist.self, id: Playlist.queueID) {
+                        $0.itemIds.removeAll { $0 == item.id }
+                        $0.updatedAt = .now
+                    }
+                }
+            )
+        }
         if local?.state == .downloaded {
             actions.append(
                 SwipeAction.destructive("Remove Download") {
@@ -508,6 +511,8 @@ private struct ContinueCardProgress: View {
 
     var body: some View {
         let position = isActive ? session.snapshot.currentTimeSeconds : storedPosition
+        // The loaded item's duration is the decoded file's, which can be shorter than the catalog's.
+        let duration = isActive && session.snapshot.durationSeconds > 0 ? session.snapshot.durationSeconds : duration
         let progress = min(1, max(0, position / duration))
         let remaining = max(0, duration - position)
         VStack(spacing: 4) {

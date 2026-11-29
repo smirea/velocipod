@@ -94,6 +94,7 @@ struct VelocipodApp: App {
         WindowGroup {
             RootView(session: playerSession, downloadCenter: downloadCenter)
                 .environment(store)
+                .environment(playerSession)
                 .environment(downloadCenter)
                 .tint(Theme.accent)
                 .onChange(of: scenePhase) { _, phase in
