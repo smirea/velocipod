@@ -3,6 +3,7 @@ import SwiftUI
 
 enum NowPlayingPane: String, CaseIterable, Identifiable {
     case player = "Player"
+    case transcript = "Transcript"
     case chapters = "Chapters"
     case info = "Info"
     case effects = "Effects"
@@ -32,7 +33,7 @@ struct NowPlayingSheet: View {
                 if let item = session.currentItem {
                     VStack(spacing: 0) {
                         Picker("Now Playing View", selection: $selectedPane) {
-                            ForEach(NowPlayingPane.allCases) { pane in
+                            ForEach(NowPlayingPane.allCases.filter { $0 != .transcript || item.transcriptKey != nil }) { pane in
                                 Text(pane.rawValue).tag(pane)
                             }
                         }
@@ -44,6 +45,12 @@ struct NowPlayingSheet: View {
                         switch selectedPane {
                         case .player:
                             playerPane(item: item)
+                        case .transcript:
+                            if let key = item.transcriptKey {
+                                TranscriptPane(item: item, transcriptKey: key, session: session)
+                            } else {
+                                playerPane(item: item)
+                            }
                         case .chapters:
                             chaptersPane(item: item)
                         case .info:

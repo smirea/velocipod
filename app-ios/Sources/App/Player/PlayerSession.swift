@@ -326,6 +326,7 @@ final class PlayerSession {
             coverKey: existing.coverKey,
             artworkURL: existing.artworkURL,
             pdfKey: existing.pdfKey,
+            transcriptKey: existing.transcriptKey,
             summary: existing.summary,
             audioSizeBytes: existing.audioSizeBytes,
             initialPositionSeconds: snapshot.currentTimeSeconds,
@@ -459,6 +460,7 @@ final class PlayerSession {
                 sampleRateHz: item.sampleRateHz, integratedLufs: item.integratedLufs, chapters: item.chapters,
                 skipSegments: item.skipSegments, mediaKey: item.mediaKey, remoteAudioURL: item.remoteAudioURL,
                 coverKey: item.coverKey, artworkURL: item.artworkURL, pdfKey: item.pdfKey,
+                transcriptKey: item.transcriptKey,
                 summary: item.summary, audioSizeBytes: item.audioSizeBytes, initialPositionSeconds: startAt,
                 effectiveConfig: item.effectiveConfig, allowsCellular: item.allowsCellular
             )
@@ -512,6 +514,7 @@ final class PlayerSession {
             sampleRateHz: item.sampleRateHz, integratedLufs: resolvedLufs, chapters: resolvedChapters,
             skipSegments: item.skipSegments, mediaKey: item.mediaKey, remoteAudioURL: item.remoteAudioURL,
             coverKey: item.coverKey, artworkURL: item.artworkURL, pdfKey: item.pdfKey,
+            transcriptKey: item.transcriptKey,
             summary: resolvedSummary, audioSizeBytes: item.audioSizeBytes, initialPositionSeconds: startPosition,
             effectiveConfig: item.effectiveConfig, allowsCellular: item.allowsCellular
         )

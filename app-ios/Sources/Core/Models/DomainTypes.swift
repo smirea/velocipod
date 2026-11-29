@@ -217,6 +217,7 @@ struct PlayableItem: Identifiable, Hashable, Sendable {
     let coverKey: String?
     let artworkURL: URL?
     let pdfKey: String?
+    let transcriptKey: String?
     let summary: String
     let audioSizeBytes: Int64
     let initialPositionSeconds: Double

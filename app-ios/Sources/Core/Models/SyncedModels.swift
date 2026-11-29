@@ -26,6 +26,7 @@ struct Audiobook: Stamped {
     var integratedLufs: Double?
     var coverKey: String?
     var pdfKey: String?
+    var transcriptKey: String?
     var chapters: [MediaChapter]
     var createdAt: Date
     var updatedAt: Date
@@ -54,6 +55,7 @@ struct Audiobook: Stamped {
         integratedLufs: Double? = nil,
         coverKey: String? = nil,
         pdfKey: String? = nil,
+        transcriptKey: String? = nil,
         chapters: [MediaChapter] = [],
         createdAt: Date = .now,
         updatedAt: Date = .now
@@ -78,6 +80,7 @@ struct Audiobook: Stamped {
         self.integratedLufs = integratedLufs
         self.coverKey = coverKey
         self.pdfKey = pdfKey
+        self.transcriptKey = transcriptKey
         self.chapters = chapters
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -104,6 +107,7 @@ struct Audiobook: Stamped {
         integratedLufs = row["integrated_lufs"]
         coverKey = row["cover_key"]
         pdfKey = row["pdf_key"]
+        transcriptKey = row["transcript_key"]
         chapters = (try? row.json("chapters")) ?? []
         createdAt = try row.instant("created_at")
         updatedAt = try row.instant("updated_at")
@@ -130,6 +134,7 @@ struct Audiobook: Stamped {
         container["integrated_lufs"] = integratedLufs
         container["cover_key"] = coverKey
         container["pdf_key"] = pdfKey
+        container["transcript_key"] = transcriptKey
         container["chapters"] = try RowJSON.text(chapters)
         container["created_at"] = Instant.text(createdAt)
         container["updated_at"] = Instant.text(updatedAt)
@@ -138,7 +143,7 @@ struct Audiobook: Stamped {
     static let listSQL = """
         SELECT id, title, subtitle, authors, narrators, series, genres, '' AS description,
                publisher, published_year, asin, isbn, duration_seconds, audio_key, audio_size_bytes,
-               audio_hash, sample_rate_hz, integrated_lufs, cover_key, pdf_key, '[]' AS chapters,
+               audio_hash, sample_rate_hz, integrated_lufs, cover_key, pdf_key, transcript_key, '[]' AS chapters,
                created_at, updated_at
         FROM audiobooks ORDER BY title COLLATE NOCASE ASC
     """

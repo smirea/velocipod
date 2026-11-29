@@ -60,6 +60,7 @@ struct AudiobookEntry: Identifiable, Hashable, Sendable {
             coverKey: book.coverKey,
             artworkURL: nil,
             pdfKey: book.pdfKey,
+            transcriptKey: book.transcriptKey,
             summary: book.description,
             audioSizeBytes: book.audioSizeBytes,
             initialPositionSeconds: startAt ?? positionSeconds,

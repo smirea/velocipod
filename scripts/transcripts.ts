@@ -194,7 +194,8 @@ async function main() {
   };
   await Promise.all(Array.from({ length: Math.min(jobs, sources.length) }, worker));
 
-  console.log(`\n${sources.length - failures.length} of ${sources.length} book(s) have transcripts on ${target.name}.`);
+  const verb = opts.dryRun ? "would have" : "have";
+  console.log(`\n${sources.length - failures.length} of ${sources.length} book(s) ${verb} transcripts on ${target.name}.`);
   if (failures.length) {
     console.error(`${failures.length} failed:\n${failures.map((f) => `  - ${f}`).join("\n")}`);
     process.exit(1);

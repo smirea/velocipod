@@ -95,6 +95,10 @@ final class DownloadCenter: DownloadCenterProtocol {
         URL.cachesDirectory.appending(path: "VelocipodPDFs", directoryHint: .isDirectory)
     }
 
+    nonisolated static var transcriptDirectory: URL {
+        URL.cachesDirectory.appending(path: "VelocipodTranscripts", directoryHint: .isDirectory)
+    }
+
     nonisolated static var resumeDirectory: URL {
         URL.cachesDirectory.appending(path: "VelocipodResume", directoryHint: .isDirectory)
     }
@@ -514,6 +518,9 @@ final class DownloadCenter: DownloadCenterProtocol {
             onDownloadFinished?(ref.mediaId)
             if ref.kind == .episode {
                 enqueueLoudnessScan(mediaId: ref.mediaId, kind: ref.kind)
+            } else if let key = try? await store.read({ db in try Audiobook.fetchOne(db, key: ref.mediaId)?.transcriptKey }) {
+                // A downloaded book should show its transcript offline too.
+                _ = try? await Self.transcript(key: key)
             }
         }
     }
@@ -662,6 +669,26 @@ final class DownloadCenter: DownloadCenterProtocol {
         try fm.moveItem(at: temp, to: destination)
         try pdfKey.write(to: keyFile, atomically: true, encoding: .utf8)
         return destination
+    }
+
+    // MARK: - Transcripts
+
+    /// Keys are content-addressed, so a cached file never goes stale. Decoding a 60-hour book's ~8 MB runs off the main actor.
+    nonisolated static func transcript(key: String) async throws -> Transcript {
+        let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        let file = transcriptDirectory.appending(path: "\(digest.prefix(32)).json")
+        var request = URLRequest(url: AppEnvironment.mediaURL(forKey: key))
+        request.setValue("Bearer \(AppEnvironment.ownerToken)", forHTTPHeaderField: "Authorization")
+        return try await Task.detached(priority: .userInitiated) {
+            if let data = try? Data(contentsOf: file), let cached = try? Transcript.decode(data) { return cached }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200..<300).contains(status) else { throw DownloadError.http(status) }
+            let transcript = try Transcript.decode(data)
+            try FileManager.default.createDirectory(at: transcriptDirectory, withIntermediateDirectories: true)
+            try data.write(to: file, options: .atomic)
+            return transcript
+        }.value
     }
 
     enum DownloadError: LocalizedError {
