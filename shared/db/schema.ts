@@ -46,6 +46,8 @@ export const audiobooks = sqliteTable("audiobooks", {
   integratedLufs: real("integrated_lufs"),
   coverKey: text("cover_key"),
   pdfKey: text("pdf_key"),
+  /** Immutable `audiobooks/<id>/<sha256>.json` written by `scripts/transcripts.ts`; see `Transcript.swift` for the format. */
+  transcriptKey: text("transcript_key"),
   /** `[{ id, title, startSeconds, endSeconds }]` */
   chapters: json("chapters").notNull().default([]),
   createdAt: text("created_at").notNull(),

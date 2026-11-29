@@ -2,7 +2,7 @@ import type { R2Bucket, R2Object, R2ObjectBody } from "@cloudflare/workers-types
 import { errorResponse } from "./http";
 
 /**
- * Streams immutable private media (`.m4b`, `.jpg`, `.pdf`) from R2 behind the owner bearer token.
+ * Streams immutable private media (`.m4b`, `.jpg`, `.pdf`, transcript `.json`) from R2 behind the owner bearer token.
  * Supports `HEAD`, conditional `If-None-Match`, and HTTP `Range` / `206 Partial Content` for resumable
  * multi-GB iOS background downloads. Intentionally exposes NO delete route to protect the audiobook library.
  */
@@ -18,6 +18,7 @@ function guessContentType(key: string): string {
   if (lower.endsWith(".png")) return "image/png";
   if (lower.endsWith(".webp")) return "image/webp";
   if (lower.endsWith(".pdf")) return "application/pdf";
+  if (lower.endsWith(".json")) return "application/json";
   return "application/octet-stream";
 }
 

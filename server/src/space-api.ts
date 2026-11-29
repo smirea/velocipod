@@ -64,6 +64,10 @@ const batchAudiobooksSchema = z.object({
   audiobooks: z.array(audiobookUpsertSchema).min(1).max(200),
 });
 
+const batchTranscriptsSchema = z.object({
+  transcripts: z.array(z.object({ id: z.string().min(1), transcriptKey: z.string().min(1) })).min(1).max(200),
+});
+
 export type SpaceApiDeps = {
   space: Space;
   driver: SqlDriver;
@@ -175,6 +179,8 @@ export function createSpaceApi({ space, driver, publish, podcasts }: SpaceApiDep
               integratedLufs: item.integratedLufs,
               coverKey: item.coverKey,
               pdfKey: item.pdfKey,
+              // Transcripts are attached by `POST /api/admin/audiobooks/transcripts`, so a catalog re-import keeps them.
+              transcriptKey: existing?.transcriptKey ?? null,
               chapters: item.chapters,
               createdAt: existing?.createdAt ?? now,
               updatedAt: now,
@@ -231,6 +237,25 @@ export function createSpaceApi({ space, driver, publish, podcasts }: SpaceApiDep
           seededBookmarks,
           head,
         });
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/admin/audiobooks/transcripts") {
+        const parsed = batchTranscriptsSchema.safeParse(await request.json());
+        if (!parsed.success) {
+          return errorResponse(400, "Invalid transcript payload", parsed.error.issues);
+        }
+        const missing = parsed.data.transcripts.filter((t) => !db.get("audiobooks", t.id)).map((t) => t.id);
+        if (missing.length) return errorResponse(404, `Unknown audiobook id(s): ${missing.join(", ")}`);
+        const before = space.head();
+        const changes: Parameters<typeof db.commit> = [];
+        for (const { id, transcriptKey } of parsed.data.transcripts) {
+          const existing = db.get("audiobooks", id)!;
+          if (existing.transcriptKey === transcriptKey) continue;
+          changes.push(db.put("audiobooks", { ...existing, transcriptKey, updatedAt: new Date().toISOString() }));
+        }
+        const head = changes.length ? db.commit(...changes) : before;
+        if (head > before) publish(head);
+        return Response.json({ ok: true, updated: changes.length, head });
       }
 
       if (url.pathname.startsWith("/api/podcasts")) {

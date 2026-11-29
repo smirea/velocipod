@@ -3,7 +3,7 @@ import SyncEngine
 
 let syncSchema = SyncSchema(
     tables: [
-        SyncTable(name: "audiobooks", columns: ["title", "subtitle", "authors", "narrators", "series", "genres", "description", "publisher", "published_year", "asin", "isbn", "duration_seconds", "audio_key", "audio_size_bytes", "audio_hash", "sample_rate_hz", "integrated_lufs", "cover_key", "pdf_key", "chapters", "created_at", "updated_at"]),
+        SyncTable(name: "audiobooks", columns: ["title", "subtitle", "authors", "narrators", "series", "genres", "description", "publisher", "published_year", "asin", "isbn", "duration_seconds", "audio_key", "audio_size_bytes", "audio_hash", "sample_rate_hz", "integrated_lufs", "cover_key", "pdf_key", "transcript_key", "chapters", "created_at", "updated_at"]),
         SyncTable(name: "podcasts", columns: ["feed_url", "title", "author", "description", "artwork_url", "is_subscribed", "is_pinned", "overrides", "created_at", "updated_at"]),
         SyncTable(name: "episodes", columns: ["podcast_id", "guid", "title", "summary", "published_at", "duration_seconds", "audio_url", "audio_size_bytes", "artwork_url", "chapters_url", "transcript_url", "created_at"]),
         SyncTable(name: "media_state", columns: ["media_kind", "position_seconds", "is_finished", "finished_at", "last_heard_at", "time_listened_seconds", "rating", "is_favorite", "is_archived", "is_manually_added", "overrides", "updated_at"]),
@@ -12,7 +12,7 @@ let syncSchema = SyncSchema(
         SyncTable(name: "settings", columns: ["playback", "storage", "podcasts", "stats", "updated_at"]),
     ],
     statements: [
-        "CREATE TABLE IF NOT EXISTS audiobooks (id TEXT PRIMARY KEY, title TEXT NOT NULL, subtitle TEXT NOT NULL DEFAULT '', authors TEXT NOT NULL DEFAULT '[]', narrators TEXT NOT NULL DEFAULT '[]', series TEXT NOT NULL DEFAULT '[]', genres TEXT NOT NULL DEFAULT '[]', description TEXT NOT NULL DEFAULT '', publisher TEXT NOT NULL DEFAULT '', published_year TEXT NOT NULL DEFAULT '', asin TEXT, isbn TEXT, duration_seconds REAL NOT NULL DEFAULT 0, audio_key TEXT NOT NULL, audio_size_bytes INTEGER NOT NULL DEFAULT 0, audio_hash TEXT NOT NULL DEFAULT '', sample_rate_hz INTEGER NOT NULL DEFAULT 44100, integrated_lufs REAL, cover_key TEXT, pdf_key TEXT, chapters TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS audiobooks (id TEXT PRIMARY KEY, title TEXT NOT NULL, subtitle TEXT NOT NULL DEFAULT '', authors TEXT NOT NULL DEFAULT '[]', narrators TEXT NOT NULL DEFAULT '[]', series TEXT NOT NULL DEFAULT '[]', genres TEXT NOT NULL DEFAULT '[]', description TEXT NOT NULL DEFAULT '', publisher TEXT NOT NULL DEFAULT '', published_year TEXT NOT NULL DEFAULT '', asin TEXT, isbn TEXT, duration_seconds REAL NOT NULL DEFAULT 0, audio_key TEXT NOT NULL, audio_size_bytes INTEGER NOT NULL DEFAULT 0, audio_hash TEXT NOT NULL DEFAULT '', sample_rate_hz INTEGER NOT NULL DEFAULT 44100, integrated_lufs REAL, cover_key TEXT, pdf_key TEXT, transcript_key TEXT, chapters TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
         "ALTER TABLE audiobooks ADD COLUMN title TEXT NOT NULL",
         "ALTER TABLE audiobooks ADD COLUMN subtitle TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE audiobooks ADD COLUMN authors TEXT NOT NULL DEFAULT '[]'",
@@ -32,6 +32,7 @@ let syncSchema = SyncSchema(
         "ALTER TABLE audiobooks ADD COLUMN integrated_lufs REAL",
         "ALTER TABLE audiobooks ADD COLUMN cover_key TEXT",
         "ALTER TABLE audiobooks ADD COLUMN pdf_key TEXT",
+        "ALTER TABLE audiobooks ADD COLUMN transcript_key TEXT",
         "ALTER TABLE audiobooks ADD COLUMN chapters TEXT NOT NULL DEFAULT '[]'",
         "ALTER TABLE audiobooks ADD COLUMN created_at TEXT NOT NULL",
         "ALTER TABLE audiobooks ADD COLUMN updated_at TEXT NOT NULL",
@@ -121,6 +122,7 @@ let syncSchema = SyncSchema(
         "CREATE TRIGGER IF NOT EXISTS _ob_u_audiobooks_integrated_lufs AFTER UPDATE OF integrated_lufs ON audiobooks\n  WHEN coalesce((SELECT value FROM _meta WHERE key = 'applying'), 0) = 0 AND OLD.integrated_lufs IS NOT NEW.integrated_lufs\n  BEGIN INSERT INTO _outbox (\"table\", id, op, col) VALUES ('audiobooks', NEW.id, 'update', 'integrated_lufs'); END",
         "CREATE TRIGGER IF NOT EXISTS _ob_u_audiobooks_cover_key AFTER UPDATE OF cover_key ON audiobooks\n  WHEN coalesce((SELECT value FROM _meta WHERE key = 'applying'), 0) = 0 AND OLD.cover_key IS NOT NEW.cover_key\n  BEGIN INSERT INTO _outbox (\"table\", id, op, col) VALUES ('audiobooks', NEW.id, 'update', 'cover_key'); END",
         "CREATE TRIGGER IF NOT EXISTS _ob_u_audiobooks_pdf_key AFTER UPDATE OF pdf_key ON audiobooks\n  WHEN coalesce((SELECT value FROM _meta WHERE key = 'applying'), 0) = 0 AND OLD.pdf_key IS NOT NEW.pdf_key\n  BEGIN INSERT INTO _outbox (\"table\", id, op, col) VALUES ('audiobooks', NEW.id, 'update', 'pdf_key'); END",
+        "CREATE TRIGGER IF NOT EXISTS _ob_u_audiobooks_transcript_key AFTER UPDATE OF transcript_key ON audiobooks\n  WHEN coalesce((SELECT value FROM _meta WHERE key = 'applying'), 0) = 0 AND OLD.transcript_key IS NOT NEW.transcript_key\n  BEGIN INSERT INTO _outbox (\"table\", id, op, col) VALUES ('audiobooks', NEW.id, 'update', 'transcript_key'); END",
         "CREATE TRIGGER IF NOT EXISTS _ob_u_audiobooks_chapters AFTER UPDATE OF chapters ON audiobooks\n  WHEN coalesce((SELECT value FROM _meta WHERE key = 'applying'), 0) = 0 AND OLD.chapters IS NOT NEW.chapters\n  BEGIN INSERT INTO _outbox (\"table\", id, op, col) VALUES ('audiobooks', NEW.id, 'update', 'chapters'); END",
         "CREATE TRIGGER IF NOT EXISTS _ob_u_audiobooks_created_at AFTER UPDATE OF created_at ON audiobooks\n  WHEN coalesce((SELECT value FROM _meta WHERE key = 'applying'), 0) = 0 AND OLD.created_at IS NOT NEW.created_at\n  BEGIN INSERT INTO _outbox (\"table\", id, op, col) VALUES ('audiobooks', NEW.id, 'update', 'created_at'); END",
         "CREATE TRIGGER IF NOT EXISTS _ob_u_audiobooks_updated_at AFTER UPDATE OF updated_at ON audiobooks\n  WHEN coalesce((SELECT value FROM _meta WHERE key = 'applying'), 0) = 0 AND OLD.updated_at IS NOT NEW.updated_at\n  BEGIN INSERT INTO _outbox (\"table\", id, op, col) VALUES ('audiobooks', NEW.id, 'update', 'updated_at'); END",

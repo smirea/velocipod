@@ -124,7 +124,7 @@ type AudiobookPayload = {
 };
 
 /** A book resolved from disk before hashing/uploading. */
-type BookSource = {
+export type BookSource = {
   label: string;
   meta: Omit<AudiobookPayload, "audioKey" | "audioSizeBytes" | "audioHash" | "integratedLufs" | "coverKey" | "pdfKey" | "seedState" | "seedBookmarks">;
   audioPath: string;
@@ -262,6 +262,7 @@ function contentType(path: string): string {
   if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
   if (ext === ".png") return "image/png";
   if (ext === ".pdf") return "application/pdf";
+  if (ext === ".json") return "application/json";
   return "application/octet-stream";
 }
 
@@ -321,11 +322,12 @@ function measureLufs(path: string, durationSeconds: number): number | null {
 
 // MARK: - Storage targets
 
-type Target = {
+export type Target = {
   name: string;
   exists(key: string): Promise<boolean>;
   upload(key: string, path: string, sha256: string): Promise<void>;
   postAudiobooks(audiobooks: AudiobookPayload[]): Promise<unknown>;
+  postTranscripts(transcripts: { id: string; transcriptKey: string }[]): Promise<unknown>;
 };
 
 async function postJson(url: string, token: string, body: unknown) {
@@ -339,12 +341,22 @@ async function postJson(url: string, token: string, body: unknown) {
   return JSON.parse(text) as unknown;
 }
 
-function localTarget(): Target {
+export function localTarget(): Target {
   const port = envValues(undefined, ["API_PORT"]).API_PORT!;
   const token = process.env.OWNER_TOKEN?.trim() || DEV_OWNER_TOKEN;
   const root = join(DATA_DIR, `${basename(REPO)}.sqlite.media`);
   const bucket = localBucket(root);
   const api = `http://127.0.0.1:${port}`;
+  const postLocal = async (path: string, body: unknown) => {
+    try {
+      return await postJson(`${api}${path}`, token, body);
+    } catch (error) {
+      if (error instanceof TypeError || String(error).includes("Unable to connect")) {
+        throw new Error(`Local server is not running at ${api}. Start it with: bun run start:server`);
+      }
+      throw error;
+    }
+  };
   return {
     name: `local (${api}, ${root})`,
     async exists(key) {
@@ -361,16 +373,8 @@ function localTarget(): Target {
       const meta = { etag: sha256, httpMetadata: { contentType: contentType(path) }, size: statSync(path).size };
       await Bun.write(metaPath, JSON.stringify(meta));
     },
-    async postAudiobooks(audiobooks) {
-      try {
-        return await postJson(`${api}/api/admin/audiobooks`, token, { audiobooks });
-      } catch (error) {
-        if (error instanceof TypeError || String(error).includes("Unable to connect")) {
-          throw new Error(`Local server is not running at ${api}. Start it with: bun run start:server`);
-        }
-        throw error;
-      }
-    },
+    postAudiobooks: (audiobooks) => postLocal("/api/admin/audiobooks", { audiobooks }),
+    postTranscripts: (transcripts) => postLocal("/api/admin/audiobooks/transcripts", { transcripts }),
   };
 }
 
@@ -387,7 +391,7 @@ async function r2Credentials(accountId: string, apiToken: string) {
   return { accessKeyId: id, secretAccessKey: new Bun.CryptoHasher("sha256").update(apiToken).digest("hex") };
 }
 
-async function prodTarget(): Promise<Target> {
+export async function prodTarget(): Promise<Target> {
   const values = envValues("prod", ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "PROD_API_URL", "PROD_OWNER_TOKEN"]);
   const accountId = values.CLOUDFLARE_ACCOUNT_ID!;
   const creds = await r2Credentials(accountId, values.CLOUDFLARE_API_TOKEN!);
@@ -415,6 +419,8 @@ async function prodTarget(): Promise<Target> {
       await writer.end();
     },
     postAudiobooks: (audiobooks) => postJson(`${api}/api/admin/audiobooks`, values.PROD_OWNER_TOKEN!, { audiobooks }),
+    postTranscripts: (transcripts) =>
+      postJson(`${api}/api/admin/audiobooks/transcripts`, values.PROD_OWNER_TOKEN!, { transcripts }),
   };
 }
 
@@ -534,7 +540,7 @@ type Caches = { hashes: Record<string, HashCacheEntry>; lufs: Record<string, num
 
 type Options = { dryRun: boolean; skipLufs: boolean };
 
-async function ingestFile(target: Target, id: string, path: string, opts: Options) {
+export async function ingestFile(target: Target, id: string, path: string, opts: Pick<Options, "dryRun">) {
   const sha = await sha256File(path);
   const key = contentKey(id, sha, extname(path));
   const exists = await target.exists(key);
@@ -678,7 +684,7 @@ async function run(sources: BookSource[], target: Target, opts: Options) {
   }
 }
 
-function importSources(dir: string, only: string | undefined): BookSource[] {
+export function importSources(dir: string, only: string | undefined): BookSource[] {
   const libraryPath = join(dir, "library.json");
   const library = new Map<string, LibraryEntry>();
   if (existsSync(libraryPath)) {
@@ -705,7 +711,7 @@ function importSources(dir: string, only: string | undefined): BookSource[] {
   return sources;
 }
 
-function addSource(path: string, tempDir: string): BookSource {
+export function addSource(path: string, tempDir: string): BookSource {
   const stat = statSync(path);
   if (stat.isDirectory()) {
     if (existsSync(join(path, "metadata.json"))) return fromAudibleFolder(path, new Map());

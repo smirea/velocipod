@@ -107,6 +107,25 @@ describe("server api contracts", () => {
     expect(stateRow?.values.rating).toBe(5);
   });
 
+  test("a catalog re-import keeps the transcript attached to a book", async () => {
+    const { send } = makeHarness();
+    const post = (path: string, body: unknown) =>
+      send(path, { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const book = { id: "B00TEST", title: "Artemis", durationSeconds: 100, audioKey: "audiobooks/B00TEST/a.m4b", audioSizeBytes: 1 };
+    const transcriptKey = "audiobooks/B00TEST/t.json";
+
+    expect((await post("/api/admin/audiobooks", { audiobooks: [book] })).status).toBe(200);
+    expect((await post("/api/admin/audiobooks/transcripts", { transcripts: [{ id: "B00TEST", transcriptKey }] })).status).toBe(200);
+    expect((await post("/api/admin/audiobooks", { audiobooks: [{ ...book, title: "Artemis (Updated)" }] })).status).toBe(200);
+    expect((await post("/api/admin/audiobooks/transcripts", { transcripts: [{ id: "unknown", transcriptKey }] })).status).toBe(404);
+
+    const pull = await post("/api/sync", { protocol: 2, client: "iphone-1", cursor: 0, writes: [] });
+    const body = (await pull.json()) as { rows: { table: string; id: string; values: Record<string, unknown> }[] };
+    const row = body.rows.find((r) => r.table === "audiobooks" && r.id === "B00TEST");
+    expect(row?.values.title).toBe("Artemis (Updated)");
+    expect(row?.values.transcript_key).toBe(transcriptKey);
+  });
+
   test("media route supports HTTP Range 206, 416, 304, and refuses DELETE", async () => {
     const { send, bucket } = makeHarness();
     const payload = new TextEncoder().encode("0123456789abcdefghij");
