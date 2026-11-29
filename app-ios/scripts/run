@@ -15,7 +15,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { withBuildLock } from "./build-lock.ts";
 import { refreshOwnPackages } from "./own-packages.ts";
-import { agentCommand, parseDotenv, readOverride } from "../../scripts/lib.ts";
+import { agentCommand, envValues } from "../../scripts/lib.ts";
 
 const root = resolve(import.meta.dir, "..");
 const repo = resolve(root, "..");
@@ -267,9 +267,7 @@ async function listening(port: string) {
 }
 
 async function ensureServer() {
-  const override = readOverride(repo) ?? {};
-  const port = override.API_PORT ?? parseDotenv(readFileSync(join(repo, ".env"), "utf8")).API_PORT;
-  if (!port) throw new Error(`No API_PORT in ${repo}/.env.override or .env.`);
+  const port = envValues(undefined, ["API_PORT"]).API_PORT!;
   if (await listening(port)) return;
   mkdirSync(dirname(serverPid), { recursive: true });
   const log = join(repo, ".data", "server.log");
