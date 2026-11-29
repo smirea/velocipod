@@ -60,10 +60,10 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
+      # The checkout is GitHub's merge of the PR into master's current tip, so HEAD^1 is that tip. The event's base.sha
+      # can predate later merges, whose entries would then count for this PR.
       - name: Check for a new entry
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: bun scripts/changelog.ts check --base "$BASE_SHA"
+        run: bun scripts/changelog.ts check --base HEAD^1
 
   bun:
     name: ${{ matrix.task }}
