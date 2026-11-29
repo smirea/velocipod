@@ -19,7 +19,6 @@ struct SearchField: View {
                 .submitLabel(.search)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
-                .accessibilityLabel("Search")
             if !text.isEmpty {
                 Button("Clear Search", systemImage: "xmark.circle.fill") { text = "" }
                     .labelStyle(.iconOnly)

@@ -9,7 +9,7 @@ struct PlaylistDetailView: View {
     let playlistId: String
     let actions: PodcastPlaybackActions
 
-    @Observe(Playlist.all, async: true) private var playlists
+    @Observe(Playlist.builtIn, async: true) private var playlists
     @Observe(Podcast.all, async: true) private var podcasts
     @Observe(Episode.summaries, async: true) private var episodes
     @Observe(Audiobook.summaries, async: true) private var audiobooks
@@ -17,7 +17,6 @@ struct PlaylistDetailView: View {
     @Observe(LocalMedia.all, async: true) private var localMedia
     @Observe(AppSettings.current, async: true) private var settings
 
-    @State private var editing: PlaylistEditorTarget?
     @State private var editMode: EditMode = .inactive
 
     var body: some View {
@@ -77,14 +76,6 @@ struct PlaylistDetailView: View {
                     }
                 }
             }
-            if let playlist {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Edit Playlist", systemImage: "slider.horizontal.3") { editing = PlaylistEditorTarget(playlist: playlist) }
-                }
-            }
-        }
-        .sheet(item: $editing) { target in
-            SmartPlaylistEditorSheet(playlist: target.playlist)
         }
         .feedback(self)
     }

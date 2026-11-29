@@ -46,10 +46,9 @@ struct PodcastPlaybackActions {
 
 enum PodcastRoute: Hashable {
     case podcast(String)
-    case playlist(String)
 }
 
-/// Overcast-style Podcasts home: playlists first, then every subscribed show with its unplayed count.
+/// Every subscribed show with its unplayed count, and nothing else (AGENTS.md › UX › Podcasts tab).
 struct PodcastsTabView: View {
     @Environment(LocalStore.self) private var store
 
@@ -64,10 +63,8 @@ struct PodcastsTabView: View {
     @Observe(Podcast.subscribed, async: true) private var podcasts
     @Observe(Episode.summaries, async: true) private var episodes
     @Observe(MediaState.all, async: true) private var states
-    @Observe(Playlist.all, async: true) private var playlists
 
     @State private var showingAdd = false
-    @State private var editor: PlaylistEditorTarget?
     @State private var unsubscribing: Podcast?
     @State private var error: String?
 
@@ -91,36 +88,11 @@ struct PodcastsTabView: View {
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                sectionHeader("Playlists")
-                ForEach(playlists) { playlist in
-                    NavigationLink(value: PodcastRoute.playlist(playlist.id)) {
-                        PlaylistListRow(playlist: playlist)
-                    }
-                    .buttonStyle(.plain)
-                }
-                Button {
-                    editor = PlaylistEditorTarget(playlist: nil)
-                } label: {
-                    Label {
-                        Text("New Smart Playlist").font(AppFont.listTitle)
-                    } icon: {
-                        Image(systemName: "plus.circle")
-                            .font(.system(size: 20, weight: .medium))
-                            .frame(width: PlaylistListRow.iconSize)
-                    }
-                    .labelStyle(PlaylistRowLabelStyle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.accent)
-
-                if !podcasts.isEmpty {
-                    sectionHeader("Podcasts").padding(.top, 20)
-                    ForEach(podcasts) { podcast in
-                        let unplayed = byPodcast[podcast.id] ?? []
-                        podcastRow(podcast, unplayed: unplayed)
-                        if podcast.id != podcasts.last?.id {
-                            Divider().padding(.leading, Theme.margin + Self.artworkSize + 12)
-                        }
+                ForEach(podcasts) { podcast in
+                    let unplayed = byPodcast[podcast.id] ?? []
+                    podcastRow(podcast, unplayed: unplayed)
+                    if podcast.id != podcasts.last?.id {
+                        Divider().padding(.leading, Theme.margin + Self.artworkSize + 12)
                     }
                 }
             }
@@ -154,14 +126,10 @@ struct PodcastsTabView: View {
         .navigationDestination(for: PodcastRoute.self) { route in
             switch route {
             case .podcast(let id): PodcastDetailView(podcastId: id, actions: actions)
-            case .playlist(let id): PlaylistDetailView(playlistId: id, actions: actions)
             }
         }
         .sheet(isPresented: $showingAdd) {
             AddPodcastSheet()
-        }
-        .sheet(item: $editor) { target in
-            SmartPlaylistEditorSheet(playlist: target.playlist)
         }
         .alert(
             "Unsubscribe from \(unsubscribing?.title ?? "")?",
@@ -177,16 +145,6 @@ struct PodcastsTabView: View {
             Text(error ?? "")
         }
         .feedback(self)
-    }
-
-    private func sectionHeader(_ title: String) -> some View {
-        Text(title)
-            .font(AppFont.sectionTitle)
-            .foregroundStyle(Theme.textPrimary)
-            .accessibilityAddTraits(.isHeader)
-            .padding(.horizontal, Theme.margin)
-            .padding(.top, 8)
-            .padding(.bottom, 4)
     }
 
     private func podcastRow(_ podcast: Podcast, unplayed: [Episode]) -> some View {
@@ -218,49 +176,6 @@ struct PodcastsTabView: View {
         } catch {
             self.error = error.localizedDescription
         }
-    }
-}
-
-struct PlaylistEditorTarget: Identifiable {
-    let playlist: Playlist?
-    var id: String { playlist?.id ?? "new" }
-}
-
-/// Icon column, then title, with the row's margins: shared by playlist rows and "New Smart Playlist".
-private struct PlaylistRowLabelStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 12) {
-            configuration.icon
-            configuration.title
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, Theme.margin)
-        .padding(.vertical, 6)
-        .contentShape(.rect)
-    }
-}
-
-struct PlaylistListRow: View {
-    static let iconSize: CGFloat = 32
-
-    let playlist: Playlist
-
-    var body: some View {
-        Label {
-            Text(playlist.name)
-                .font(AppFont.listTitle)
-                .foregroundStyle(Theme.textPrimary)
-        } icon: {
-            Image(systemName: playlist.icon)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Theme.onAccent)
-                .frame(width: Self.iconSize, height: Self.iconSize)
-                .background(Theme.playlistColor(playlist.color), in: .rect(cornerRadius: Theme.tinyCornerRadius))
-                .accessibilityHidden(true)
-        }
-        .labelStyle(PlaylistRowLabelStyle())
-        .accessibilityElement(children: .combine)
-        .feedback(self)
     }
 }
 

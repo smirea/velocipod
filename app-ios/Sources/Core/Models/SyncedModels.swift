@@ -447,6 +447,10 @@ struct MediaState: Stamped {
 struct Playlist: Stamped {
     static let table = "playlists"
     static let queueID = "queue"
+    static let recentID = "smart-recent"
+    /// Queue and Recent Episodes are the only playlists the app shows; creating smart playlists was removed,
+    /// so rows a user made earlier stay synced but hidden.
+    static let builtInIDs = [queueID, recentID]
 
     var id: String
     var name: String
@@ -514,8 +518,8 @@ struct Playlist: Stamped {
         container["updated_at"] = Instant.text(updatedAt)
     }
 
-    static let all = DatabaseQuery<[Playlist]>([]) { db in
-        try Playlist.fetchAll(db, sql: "SELECT * FROM playlists ORDER BY position ASC, name COLLATE NOCASE ASC")
+    static let builtIn = DatabaseQuery<[Playlist]>([]) { db in
+        try Playlist.fetchAll(db, keys: builtInIDs).sorted { $0.position < $1.position }
     }
 
     static let queue = DatabaseQuery<Playlist?>(nil) { db in

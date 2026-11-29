@@ -206,10 +206,9 @@ final class LocalStore {
                 )
                 try queue.insert(db)
             }
-            let recentId = "smart-recent"
-            if try Playlist.fetchOne(db, key: recentId) == nil {
+            if try Playlist.fetchOne(db, key: Playlist.recentID) == nil {
                 let recent = Playlist(
-                    id: recentId,
+                    id: Playlist.recentID,
                     name: "Recent Episodes",
                     kind: .smart,
                     color: "blue",
