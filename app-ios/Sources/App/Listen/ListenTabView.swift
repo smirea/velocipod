@@ -131,7 +131,7 @@ struct ListenTabView<Artwork: View>: View {
             .padding(.top, 8)
             .padding(.bottom, 32)
         }
-        .screenTitle("Listen")
+        .tabRoot("Listen")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {

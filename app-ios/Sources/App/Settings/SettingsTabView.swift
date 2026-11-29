@@ -144,7 +144,7 @@ struct SettingsTabView<StorageDestination: View>: View {
                 } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Manage Storage & Budget")
+                            Text("Storage")
                             Text("\(downloadedItems.count) offline · \(Formatters.bytes(downloadedBytes))")
                                 .font(AppFont.rowDetail)
                                 .foregroundStyle(Theme.textSecondary)
@@ -265,7 +265,7 @@ struct SettingsTabView<StorageDestination: View>: View {
                 }
             }
         }
-        .screenTitle("Settings")
+        .tabRoot("Settings")
         .feedback(self)
     }
 

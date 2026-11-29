@@ -145,7 +145,7 @@ struct PodcastsTabView: View {
                 self.error = error.localizedDescription
             }
         }
-        .screenTitle("Podcasts")
+        .tabRoot("Podcasts")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Add Podcast", systemImage: "plus") { showingAdd = true }
