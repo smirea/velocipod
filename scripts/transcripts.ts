@@ -100,13 +100,12 @@ async function ensureCli() {
 /** The CLI logs a failure and still exits 0, so a missing output file is the failure signal. */
 async function transcribe(source: BookSource): Promise<TranscriptFile> {
   const raw = join(CACHE_DIR, `${source.meta.id}.words.json`);
+  const log = join(CACHE_DIR, `${source.meta.id}.log`);
   rmSync(raw, { force: true });
-  await exec([CLI, "transcribe", source.audioPath, "--model-version", MODEL_VERSION, "--output-json", raw], {
-    log: join(CACHE_DIR, `${source.meta.id}.log`),
-  });
-  if (!existsSync(raw)) throw new Error(`FluidAudio wrote no transcript (see ${join(CACHE_DIR, `${source.meta.id}.log.err`)})`);
+  await exec([CLI, "transcribe", source.audioPath, "--model-version", MODEL_VERSION, "--output-json", raw], { log });
+  if (!existsSync(raw)) throw new Error(`FluidAudio wrote no transcript (see ${log}.err)`);
   const { wordTimings } = JSON.parse(readFileSync(raw, "utf8")) as { wordTimings: TranscriptWord[] };
-  rmSync(raw);
+  for (const path of [raw, log, `${log}.err`]) rmSync(path, { force: true });
   if (!wordTimings.length) throw new Error("FluidAudio returned no words");
   return { version: 1, engine: ENGINE, segments: segmentWords(wordTimings) };
 }
