@@ -1,0 +1,19 @@
+{
+	"title": "Podcasts tab: artwork for every show, a tighter list, and pin or unsubscribe swipes",
+	"description": "Add Podcast results sit on the sheet without a card, with a round subscribe button.",
+	"tasks": [
+		{
+			"id": "7ac363d1-27a8-4831-8ef3-0b2971a738bc",
+			"title": "3 Podcasts Feedback: add images and line separators"
+		},
+		{
+			"id": "ead9b5a8-2917-4cad-bfd5-46d28e7af046",
+			"title": "1 Podcasts Feedback: add podcast row swipe actions"
+		},
+		{
+			"id": "964fcada-369b-463b-b16b-59929c3208af",
+			"title": "2 Add Podcast Feedback: restyle subscribe button and search result rows"
+		}
+	],
+	"build": "2026.1128.235525"
+}

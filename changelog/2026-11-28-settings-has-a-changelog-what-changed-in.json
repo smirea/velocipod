@@ -1,0 +1,10 @@
+{
+	"title": "Settings has a Changelog: what changed in each build, grouped by day",
+	"description": "Each entry links to the ProcrastiMate tasks it addressed.",
+	"tasks": [
+		{
+			"id": "c9d8f792-a7c9-42a7-b43b-c3934ba52de1",
+			"title": "1 Settings Feedback: add changelog to podcast audio defaults header"
+		}
+	]
+}

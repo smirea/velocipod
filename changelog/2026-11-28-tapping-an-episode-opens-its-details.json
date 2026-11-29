@@ -1,0 +1,15 @@
+{
+	"title": "Tapping an episode opens its details; offline, what isn't downloaded grays out",
+	"description": "Artwork is the one-tap play control. Rows no longer badge downloaded items.",
+	"tasks": [
+		{
+			"id": "9dfd358e-79db-4eae-b4ee-ff02cc84b4dd",
+			"title": "1 Listen Feedback: gray out undownloaded entries and remove download icon"
+		},
+		{
+			"id": "ac3a8874-59d6-4fe7-b6ff-d2204d628545",
+			"title": "1 Listen Feedback: add episode details view for podcast items"
+		}
+	],
+	"build": "2026.1128.235525"
+}

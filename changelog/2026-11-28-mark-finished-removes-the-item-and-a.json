@@ -1,0 +1,19 @@
+{
+	"title": "Mark Finished removes the item, and a full swipe runs every row's edge action",
+	"description": "A finished item leaves the player: the next Queue item plays, or the mini player closes.",
+	"tasks": [
+		{
+			"id": "a26ed28f-ebfc-483d-8f73-13bc0aff0a7f",
+			"title": "1 Listen Feedback: fix mark finished button action"
+		},
+		{
+			"id": "27e210b3-91c4-40f6-b58e-98f0b0f257ff",
+			"title": "1 Listen Feedback: add swipe gestures for actions"
+		},
+		{
+			"id": "6568fc2f-62d4-4052-a843-07f38fb4d219",
+			"title": "1 Listen Feedback: hide now playing button on queue finish"
+		}
+	],
+	"build": "2026.1129.15704"
+}

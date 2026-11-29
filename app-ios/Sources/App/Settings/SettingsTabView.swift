@@ -22,6 +22,14 @@ struct SettingsTabView<StorageDestination: View>: View {
         let finishedEpisodes = mediaStates.count { $0.mediaKind == .episode && $0.isFinished }
 
         Form {
+            Section {
+                NavigationLink {
+                    ChangelogView()
+                } label: {
+                    Label("Changelog", systemImage: "clock.arrow.circlepath")
+                }
+            }
+
             Section("Podcast Audio Defaults") {
                 speedRow(
                     title: "Default Speed",
