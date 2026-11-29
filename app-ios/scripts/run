@@ -267,7 +267,9 @@ async function listening(port: string) {
 }
 
 async function ensureServer() {
-  const port = envValues(undefined, ["API_PORT"]).API_PORT!;
+  const local = envValues();
+  const port = local.API_PORT;
+  if (!port) throw new Error("env-manager has no API_PORT for this checkout.");
   if (await listening(port)) return;
   mkdirSync(dirname(serverPid), { recursive: true });
   const log = join(repo, ".data", "server.log");
@@ -276,7 +278,7 @@ async function ensureServer() {
     cwd: join(repo, "server"),
     detached: true,
     stdio: ["ignore", out, out],
-    env: { ...process.env, ...override },
+    env: { ...process.env, ...local },
   });
   server.unref();
   closeSync(out);
