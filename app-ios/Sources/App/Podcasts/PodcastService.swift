@@ -10,6 +10,24 @@ struct PodcastSearchResult: Codable, Hashable, Identifiable, Sendable {
     var id: String { feedUrl }
 }
 
+/// A feed read by `GET /api/podcasts/preview` for a show that isn't subscribed yet. Nothing in it is stored.
+struct PodcastPreview: Decodable, Sendable {
+    struct Episode: Decodable, Hashable, Identifiable, Sendable {
+        let guid: String
+        let title: String
+        let publishedAt: String?
+        let durationSeconds: Double
+
+        var id: String { guid }
+    }
+
+    let title: String
+    let author: String
+    let description: String
+    let artworkUrl: String?
+    let episodes: [Episode]
+}
+
 /// A feed item from `GET /api/podcasts/:id/archive`; `isStored` ones are already synced episodes.
 struct ArchiveEpisode: Codable, Hashable, Identifiable, Sendable {
     let id: String
@@ -170,6 +188,10 @@ struct PodcastService: Sendable {
                 genres: (entry.genres ?? []).filter { $0 != "Podcasts" }
             )
         }
+    }
+
+    func preview(feedUrl: String) async throws -> PodcastPreview {
+        try await send("GET", "api/podcasts/preview", query: [URLQueryItem(name: "feedUrl", value: feedUrl)], as: PodcastPreview.self)
     }
 
     func archive(podcastId: String) async throws -> [ArchiveEpisode] {

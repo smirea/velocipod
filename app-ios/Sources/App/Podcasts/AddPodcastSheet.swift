@@ -18,6 +18,7 @@ struct AddPodcastSheet: View {
     @State private var importStatus: String?
     @State private var importRunning = false
     @State private var error: String?
+    @State private var path: [PodcastSearchResult] = []
 
     private let service = PodcastService()
     private static let opmlTypes: [UTType] = [UTType(filenameExtension: "opml"), .xml].compactMap(\.self)
@@ -25,7 +26,7 @@ struct AddPodcastSheet: View {
     var body: some View {
         let subscribedFeeds = Set(subscribed.map(\.feedUrl))
 
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 if query.trimmingCharacters(in: .whitespaces).isEmpty {
                     feedUrlSection
@@ -38,6 +39,13 @@ struct AddPodcastSheet: View {
             .autocorrectionDisabled()
             .task(id: query) { await search() }
             .detailTitle("Add Podcast")
+            .navigationDestination(for: PodcastSearchResult.self) { result in
+                PodcastPreviewView(
+                    result: result,
+                    state: subscribeState(result, subscribedFeeds: subscribedFeeds),
+                    onSubscribe: { Task { await subscribe(result) } }
+                )
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close", systemImage: "xmark") { dismiss() }
@@ -121,15 +129,24 @@ struct AddPodcastSheet: View {
             ForEach(results) { result in
                 SearchResultRow(
                     result: result,
-                    state: subscribedFeeds.contains(result.feedUrl) || added.contains(result.feedUrl)
-                        ? .subscribed
-                        : adding.contains(result.feedUrl) ? .adding : .available,
-                    onSubscribe: { Task { await subscribe(result.feedUrl, artworkUrl: result.artworkUrl) } }
+                    state: subscribeState(result, subscribedFeeds: subscribedFeeds),
+                    onOpen: { path.append(result) },
+                    onSubscribe: { Task { await subscribe(result) } }
                 )
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
             }
         }
+    }
+
+    private func subscribeState(_ result: PodcastSearchResult, subscribedFeeds: Set<String>) -> SearchResultRow.SubscribeState {
+        if subscribedFeeds.contains(result.feedUrl) || added.contains(result.feedUrl) { return .subscribed }
+        return adding.contains(result.feedUrl) ? .adding : .available
+    }
+
+    /// The one subscribe from search, row and preview alike: it carries the Apple artwork for feeds without their own.
+    private func subscribe(_ result: PodcastSearchResult) async {
+        await subscribe(result.feedUrl, artworkUrl: result.artworkUrl)
     }
 
     private func search() async {
@@ -196,28 +213,21 @@ struct SearchResultRow: View {
 
     let result: PodcastSearchResult
     let state: SubscribeState
+    let onOpen: () -> Void
     let onSubscribe: () -> Void
 
     var body: some View {
         HStack(spacing: 12) {
-            PodcastArtwork(url: result.artworkUrl.flatMap(URL.init(string:)), size: 52)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(result.title)
-                    .font(AppFont.rowTitle)
-                    .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(2)
-                Text(result.author)
-                    .font(AppFont.rowDetail)
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-                if let genre = result.genres.first {
-                    Text(genre)
-                        .font(AppFont.badge)
-                        .foregroundStyle(Theme.textTertiary)
+            Button(action: onOpen) {
+                HStack(spacing: 12) {
+                    PodcastArtwork(url: result.artworkUrl.flatMap(URL.init(string:)), size: 52)
+                    info
+                    Spacer(minLength: 0)
                 }
+                .contentShape(.rect)
             }
-            .accessibilityElement(children: .combine)
-            Spacer(minLength: 8)
+            .buttonStyle(.plain)
+            .accessibilityHint("Shows the podcast and its episodes")
             Group {
                 switch state {
                 case .available:
@@ -242,5 +252,24 @@ struct SearchResultRow: View {
             .frame(width: 52, height: 52)
         }
         .feedback(self)
+    }
+
+    private var info: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(result.title)
+                .font(AppFont.rowTitle)
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(2)
+            Text(result.author)
+                .font(AppFont.rowDetail)
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+            if let genre = result.genres.first {
+                Text(genre)
+                    .font(AppFont.badge)
+                    .foregroundStyle(Theme.textTertiary)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }

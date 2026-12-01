@@ -474,6 +474,36 @@ export function createPodcastHandler(deps: PodcastDeps = {}) {
     return { ok: true, ids: upsert.ids, added: upsert.added, head };
   }
 
+  /**
+   * A feed as the Add Podcast preview shows it, before any subscribe: read straight from the publisher and
+   * never written, so browsing search results leaves no synced row behind.
+   */
+  async function preview(feedUrlInput: string) {
+    const feedUrl = normalizeFeedUrl(feedUrlInput);
+    if (!feedUrl) throw new ApiError(400, "feedUrl must be an http(s) URL");
+    let feed: ParsedFeed;
+    try {
+      feed = await readFeed((await fetchFeed(feedUrl)).body!, { maxItems: ARCHIVE_LIMIT });
+    } catch (error) {
+      throw new ApiError(422, `Could not read ${feedUrl}: ${describe(error)}`);
+    }
+    const { title, author, description, artworkUrl } = feed.channel;
+    return {
+      ok: true,
+      feedUrl,
+      title,
+      author,
+      description,
+      artworkUrl: artworkUrl ?? feed.items.find((item) => item.artworkUrl)?.artworkUrl ?? null,
+      episodes: feed.items.map(({ guid, title, publishedAt, durationSeconds }) => ({
+        guid,
+        title,
+        publishedAt,
+        durationSeconds,
+      })),
+    };
+  }
+
   async function search(term: string) {
     if (!term.trim()) return { ok: true, results: [] };
     const url = `https://itunes.apple.com/search?media=podcast&entity=podcast&limit=20&term=${encodeURIComponent(term.trim())}`;
@@ -636,6 +666,9 @@ export function createPodcastHandler(deps: PodcastDeps = {}) {
     if (method === "POST" && path === "/api/podcasts/import-opml") {
       const { xml } = await json(request, importSchema);
       return Response.json(await importOpml(db, xml, publish));
+    }
+    if (method === "GET" && path === "/api/podcasts/preview") {
+      return Response.json(await preview(url.searchParams.get("feedUrl") ?? ""));
     }
     if (method === "GET" && path === "/api/podcasts/search") {
       return Response.json(await search(url.searchParams.get("q") ?? ""));
