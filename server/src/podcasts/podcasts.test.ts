@@ -269,6 +269,18 @@ describe("podcast ingestion", () => {
     expect(db.get("podcasts", plain.body.podcast.id)?.artworkUrl).toBe(APPLE);
   });
 
+  test("previewing a feed before subscribing writes nothing synced", async () => {
+    const { feeds, call, space } = harness();
+    feeds.set(FEED, { xml: rss(episodes(30)) });
+    const before = space.head();
+
+    const { status, body } = await call("GET", `/api/podcasts/preview?feedUrl=${encodeURIComponent(FEED)}`);
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ title: "Show", author: "Host", artworkUrl: "https://cdn.example.com/art.jpg" });
+    expect(body.episodes).toHaveLength(30);
+    expect(space.head()).toBe(before);
+  });
+
   test("a show stored without artwork gets its newest stored episode's artwork on the next poll", async () => {
     const { feeds, call, db } = harness();
     feeds.set(FEED, { xml: rss([{ guid: "ep-1", title: "One", day: 1, art: "https://cdn.example.com/1.jpg" }], { showArt: false }) });

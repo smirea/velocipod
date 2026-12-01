@@ -1,0 +1,14 @@
+{
+	"title": "Preview a podcast from Add Podcast search; subscribed shows get their artwork right away",
+	"description": "Tapping a search result shows the show's info, Subscribe, and its episodes. Artwork served over plain HTTP, like Relay's, now loads.",
+	"tasks": [
+		{
+			"id": "4d2cc6de-6b7d-4911-968f-f0131b1ec8a2",
+			"title": "1 Add Podcast Feedback: make search result rows tappable"
+		},
+		{
+			"id": "08a9f4e3-d883-4af2-91ec-9e89ad308846",
+			"title": "1 Podcasts Feedback: fix missing subscription metadata on cortex button"
+		}
+	]
+}
