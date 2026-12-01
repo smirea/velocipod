@@ -48,14 +48,10 @@ struct VelocipodApp: App {
         _playerSession = State(initialValue: playerSession)
         _watchBridge = State(initialValue: watchBridge)
 
-        // Seed Feedback's initial ProcrastiMate project to a/VelociPod on first launch.
-        if UserDefaults.standard.string(forKey: "feedback.procrastimate.project") == nil,
-           let projectId = AppEnvironment.procrastimateProjectID {
-            UserDefaults.standard.set(projectId, forKey: "feedback.procrastimate.project")
-        }
-
         Feedback.enable()
         Feedback.pinned = ["ProcrastiMate"]
+        Feedback.procrastimateProject = "Feedback"
+        Feedback.procrastimateSection = "VelociPod"
         Feedback.webhooks = [
             FeedbackWebhook(
                 name: "GitHub Issue",

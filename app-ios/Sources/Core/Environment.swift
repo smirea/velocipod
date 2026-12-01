@@ -18,11 +18,6 @@ enum AppEnvironment {
         return token
     }
 
-    static var procrastimateProjectID: String? {
-        let value = setting("PROCRASTIMATE_PROJECT_ID")
-        return value.isEmpty ? nil : value
-    }
-
     static var sentryDSN: String? {
         let value = setting("SENTRY_DSN_IOS")
         return value.isEmpty ? nil : value

@@ -18,7 +18,6 @@ env:
   PRODUCTION_API_URL: https://velocipod.stf.lol
   API_PORT: 6161
   APP_ENV: development
-  PROCRASTIMATE_PROJECT_ID: 1296b873-d324-45a3-b74d-80877a8c94f5
   PROD_API_URL: https://velocipod.stf.lol
 
 defaults:
