@@ -420,16 +420,7 @@ struct NowPlayingSheet: View {
     private var sleepTimerSheet: some View {
         NavigationStack {
             List {
-                ForEach([
-                    SleepTimerOption.off,
-                    .minutes(5),
-                    .minutes(15),
-                    .minutes(30),
-                    .minutes(45),
-                    .minutes(60),
-                    .endOfChapter,
-                    .endOfItem,
-                ], id: \.self) { option in
+                ForEach(SleepTimerOption.choices, id: \.self) { option in
                     Button {
                         session.setSleepTimer(option)
                         showSleepSheet = false

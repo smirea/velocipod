@@ -240,6 +240,7 @@ async function deploy(target: Target, project: string) {
       bundle,
       ...launchArguments,
     ]);
+    await deployToPairedWatch(target, app);
   } else if (target.kind === "device") {
     await command(["xcrun", "devicectl", "device", "install", "app", "--device", target.id, app]);
     await command([
@@ -255,6 +256,27 @@ async function deploy(target: Target, project: string) {
     ]);
   }
   console.log(`App is running on ${target.name}.`);
+}
+
+// A watch simulator paired with the target (`xcrun simctl pair <watch> <phone>`) gets the embedded watch app too.
+async function deployToPairedWatch(target: Target, app: string) {
+  const pairs = JSON.parse(await command(["xcrun", "simctl", "list", "pairs", "--json"], true)).pairs as Record<
+    string,
+    { watch: { udid: string; name: string }; phone: { udid: string } }
+  >;
+  const watch = Object.values(pairs).find((pair) => pair.phone.udid === target.id)?.watch;
+  if (!watch) return;
+  const watchApps = join(app, "Watch");
+  const embedded = readdirSync(watchApps).filter((file) => file.endsWith(".app"));
+  if (embedded.length !== 1) throw new Error(`Expected one watch app in ${watchApps}; found ${embedded.length}.`);
+  const watchApp = join(watchApps, embedded[0]!);
+  const watchBundle = (
+    await command(["plutil", "-extract", "CFBundleIdentifier", "raw", join(watchApp, "Info.plist")], true)
+  ).trim();
+  await command(["xcrun", "simctl", "bootstatus", watch.udid, "-b"], true);
+  await command(["xcrun", "simctl", "install", watch.udid, watchApp]);
+  await command(["xcrun", "simctl", "launch", "--terminate-running-process", watch.udid, watchBundle]);
+  console.log(`Watch app is running on ${watch.name}.`);
 }
 
 async function listening(port: string) {

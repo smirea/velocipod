@@ -6,22 +6,6 @@ import Observation
 import os
 import UIKit
 
-enum SleepTimerOption: Equatable, Hashable, Sendable {
-    case off
-    case minutes(Int)
-    case endOfChapter
-    case endOfItem
-
-    var label: String {
-        switch self {
-        case .off: "Off"
-        case .minutes(let m): "\(m) min"
-        case .endOfChapter: "End of Chapter"
-        case .endOfItem: "End of Episode / Book"
-        }
-    }
-}
-
 @MainActor @Observable
 final class PlayerSession {
     nonisolated static let log = Logger(subsystem: "com.stefan.velocipod", category: "player")
@@ -49,6 +33,9 @@ final class PlayerSession {
     private(set) var sleepTimerRemainingSeconds: Double?
     @ObservationIgnored private var sleepTimerTask: Task<Void, Never>?
 
+    private(set) var skipBackSeconds = PlaybackSettings().skipBackSeconds
+    private(set) var skipForwardSeconds = PlaybackSettings().skipForwardSeconds
+
     /// Smart Resume tracking.
     @ObservationIgnored private var pausedAt: Date?
     /// The item that just played to its end. The stop that follows (the end-of-item pause, or loading the next
@@ -59,7 +46,7 @@ final class PlayerSession {
     @ObservationIgnored private var lastSyncedSmartSpeedSaved: Double = 0
     @ObservationIgnored private var lastChapterIndexForSleep: Int?
     @ObservationIgnored private var lastNowPlayingChapterIndex: Int?
-    @ObservationIgnored private var artworkImageCache: (id: String, image: UIImage)?
+    private var artworkImageCache: (id: String, image: UIImage)?
     @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored private var restoreTask: Task<Void, Never>?
     @ObservationIgnored private var settingsObservation: AnyDatabaseCancellable?
@@ -98,6 +85,11 @@ final class PlayerSession {
     }
 
     var activeMediaId: String? { currentItem?.id ?? pendingPlayItem?.id }
+
+    var nowPlayingArtwork: UIImage? {
+        guard let cached = artworkImageCache, cached.id == currentItem?.id else { return nil }
+        return cached.image
+    }
 
     var activeChapter: MediaChapter? {
         guard let item = currentItem, !item.chapters.isEmpty else { return nil }
@@ -753,7 +745,9 @@ final class PlayerSession {
                 in: store.database.pool,
                 scheduling: .immediate,
                 onError: { Self.log.error("Settings observation failed: \(String(describing: $0))") },
-                onChange: { intervals in
+                onChange: { [weak self] intervals in
+                    self?.skipBackSeconds = intervals[0]
+                    self?.skipForwardSeconds = intervals[1]
                     let cc = MPRemoteCommandCenter.shared()
                     cc.skipBackwardCommand.preferredIntervals = [NSNumber(value: intervals[0])]
                     cc.skipForwardCommand.preferredIntervals = [NSNumber(value: intervals[1])]

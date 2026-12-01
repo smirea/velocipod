@@ -22,6 +22,7 @@ struct VelocipodApp: App {
     @State private var downloadCenter: DownloadCenter
     @State private var audioEngine: VelocipodAudioEngine
     @State private var playerSession: PlayerSession
+    @State private var watchBridge: WatchBridge
 
     init() {
         Telemetry.start()
@@ -31,6 +32,8 @@ struct VelocipodApp: App {
         let audioEngine = VelocipodAudioEngine()
         let playerSession = PlayerSession(store: store, engine: audioEngine, downloads: downloadCenter)
         playerSession.restoreLastPlayed()
+        let watchBridge = WatchBridge(player: playerSession, store: store)
+        watchBridge.start()
 
         downloadCenter.activeMediaIdProvider = { [weak playerSession] in playerSession?.activeMediaId }
         downloadCenter.start()
@@ -43,6 +46,7 @@ struct VelocipodApp: App {
         _downloadCenter = State(initialValue: downloadCenter)
         _audioEngine = State(initialValue: audioEngine)
         _playerSession = State(initialValue: playerSession)
+        _watchBridge = State(initialValue: watchBridge)
 
         // Seed Feedback's initial ProcrastiMate project to a/VelociPod on first launch.
         if UserDefaults.standard.string(forKey: "feedback.procrastimate.project") == nil,
