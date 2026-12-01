@@ -216,7 +216,13 @@ struct PodcastService: Sendable {
         as _: Response.Type
     ) async throws -> Response {
         var url = baseURL.appending(path: path)
-        if !query.isEmpty { url.append(queryItems: query) }
+        if !query.isEmpty {
+            // URLQueryItem leaves `+` raw, and the server's URLSearchParams reads it as a space.
+            var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+            components.queryItems = query
+            components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            url = components.url!
+        }
         var request = URLRequest(url: url, timeoutInterval: 60)
         request.httpMethod = method
         request.setValue("Bearer \(token())", forHTTPHeaderField: "Authorization")
