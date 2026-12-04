@@ -374,7 +374,7 @@ struct MediaState: Stamped {
     var updatedAt: Date
 
     var isInProgress: Bool {
-        !isFinished && positionSeconds > 5
+        !isFinished && !isArchived && positionSeconds > 5
     }
 
     init(

@@ -172,8 +172,8 @@ struct ListenTabView<Artwork: View>: View {
             Button(item.mediaKind == .audiobook ? "Mark Finished" : "Mark Played", systemImage: "checkmark.circle") {
                 session.setPlayed(true, id: item.id, kind: item.mediaKind)
             }
-            if !isActive {
-                Button("Remove from Listen", systemImage: "minus.circle") { remove(item) }
+            Button("Archive", systemImage: "archivebox") {
+                session.setArchived(true, id: item.id, kind: item.mediaKind)
             }
         }
         .accessibilityElement(children: .combine)
@@ -213,12 +213,9 @@ struct ListenTabView<Artwork: View>: View {
     // MARK: - Rows
 
     private func rows<Row: View>(_ items: [PlayableItem], @ViewBuilder row: @escaping (PlayableItem) -> Row) -> some View {
-        VStack(spacing: 0) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+        VStack(spacing: 2) {
+            ForEach(items) { item in
                 row(item)
-                if index < items.count - 1 {
-                    Divider().padding(.leading, Theme.margin + Self.rowArtworkSize + 14)
-                }
             }
         }
     }
@@ -251,6 +248,9 @@ struct ListenTabView<Artwork: View>: View {
                 SwipeAction(title: "Mark Played", systemImage: "checkmark.circle", tint: Theme.success) {
                     session.setPlayed(true, id: item.id, kind: item.mediaKind)
                 },
+                SwipeAction(title: "Archive", systemImage: "archivebox", tint: Theme.warning) {
+                    session.setArchived(true, id: item.id, kind: item.mediaKind)
+                },
             ]
         )
         .feedback("NewEpisode", data: item.title)
@@ -279,8 +279,8 @@ struct ListenTabView<Artwork: View>: View {
                 },
             ],
             trailing: [
-                SwipeAction(title: "Remove from Previously", systemImage: "minus.circle", tint: Theme.warning) {
-                    remove(item)
+                SwipeAction(title: "Archive", systemImage: "archivebox", tint: Theme.warning) {
+                    session.setArchived(true, id: item.id, kind: item.mediaKind)
                 },
                 SwipeAction(title: item.mediaKind == .audiobook ? "Mark Finished" : "Mark Played", systemImage: "checkmark.circle", tint: Theme.success) {
                     session.setPlayed(true, id: item.id, kind: item.mediaKind)
@@ -399,11 +399,6 @@ struct ListenTabView<Artwork: View>: View {
             .padding(.horizontal, Theme.margin)
     }
 
-    /// Removing archives the item; hearing it again brings it back.
-    private func remove(_ item: PlayableItem) {
-        store.updateMediaState(id: item.id, kind: item.mediaKind) { $0.isArchived = true }
-    }
-
     private var emptyState: some View {
         VStack(spacing: 18) {
             ContentUnavailableView(
@@ -454,9 +449,12 @@ private struct FinishedCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                Label("Finished", systemImage: "checkmark.circle.fill")
+                Label(
+                    prompt.wasArchived ? "Archived" : "Finished",
+                    systemImage: prompt.wasArchived ? "archivebox.fill" : "checkmark.circle.fill"
+                )
                     .font(AppFont.chip)
-                    .foregroundStyle(Theme.success)
+                    .foregroundStyle(prompt.wasArchived ? Theme.warning : Theme.success)
                 Spacer()
                 Button {
                     session.dismissFinishedPrompt()

@@ -109,7 +109,6 @@ struct PodcastPreviewView: View {
                     .padding(.bottom, 4)
                 ForEach(preview.episodes) { episode in
                     PreviewEpisodeRow(episode: episode)
-                    Divider().padding(.leading, Theme.margin)
                 }
             }
         } else if let loadError {

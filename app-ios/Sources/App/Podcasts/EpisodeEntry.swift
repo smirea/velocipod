@@ -11,6 +11,7 @@ struct EpisodeEntry: Identifiable, Hashable, Sendable {
 
     var id: String { episode.id }
     var isFinished: Bool { state?.isFinished ?? false }
+    var isArchived: Bool { state?.isArchived ?? false }
     var isDownloaded: Bool { local?.state == .downloaded }
 
     /// Whichever cursor was written last wins, as in `PlayerSession.loadAndStart`, so a rewind or a lower
@@ -22,7 +23,7 @@ struct EpisodeEntry: Identifiable, Hashable, Sendable {
         return localPosition.updatedAt >= state.updatedAt ? localPosition.positionSeconds : state.positionSeconds
     }
 
-    var isInProgress: Bool { !isFinished && positionSeconds > 5 }
+    var isInProgress: Bool { !isFinished && !isArchived && positionSeconds > 5 }
 
     /// The downloaded file's measured length beats the feed's, which misses dynamically inserted ads.
     var durationSeconds: Double { local?.trueDurationSeconds ?? episode.durationSeconds }

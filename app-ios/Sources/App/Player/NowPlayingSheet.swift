@@ -24,6 +24,7 @@ struct NowPlayingSheet: View {
     @State private var showSleepSheet = false
     @State private var showBookmarkAlert = false
     @State private var bookmarkNote = ""
+    @State private var pendingJump: PendingPositionJump?
 
     @Observe(AppSettings.current) private var settings
 
@@ -47,7 +48,7 @@ struct NowPlayingSheet: View {
                             playerPane(item: item)
                         case .transcript:
                             if let key = item.transcriptKey {
-                                TranscriptPane(item: item, transcriptKey: key, session: session)
+                                TranscriptPane(item: item, transcriptKey: key, session: session, pendingJump: $pendingJump)
                             } else {
                                 playerPane(item: item)
                             }
@@ -108,6 +109,7 @@ struct NowPlayingSheet: View {
             sleepTimerSheet
                 .presentationDetents([.medium])
         }
+        .positionJumpAlert($pendingJump, session: session)
         .feedback(self)
     }
 
@@ -262,7 +264,7 @@ struct NowPlayingSheet: View {
     // MARK: - Chapters & Bookmarks Pane
 
     private func chaptersPane(item: PlayableItem) -> some View {
-        ChaptersAndBookmarksPane(item: item, session: session)
+        ChaptersAndBookmarksPane(item: item, session: session, pendingJump: $pendingJump)
     }
 
     // MARK: - Info & PDF Pane
@@ -451,11 +453,13 @@ private struct ChaptersAndBookmarksPane: View {
     @Environment(LocalStore.self) private var store
     let item: PlayableItem
     let session: PlayerSession
+    @Binding var pendingJump: PendingPositionJump?
     @Observe private var bookmarks: [Bookmark]
 
-    init(item: PlayableItem, session: PlayerSession) {
+    init(item: PlayableItem, session: PlayerSession, pendingJump: Binding<PendingPositionJump?>) {
         self.item = item
         self.session = session
+        _pendingJump = pendingJump
         _bookmarks = Observe(Bookmark.forMedia(item.id))
     }
 
@@ -465,7 +469,7 @@ private struct ChaptersAndBookmarksPane: View {
                 Section("Bookmarks & Clips") {
                     ForEach(bookmarks) { bm in
                         Button {
-                            session.seek(to: bm.positionSeconds, recordUndo: true)
+                            jump(to: bm.positionSeconds, label: bm.title.isEmpty ? "Bookmark" : bm.title)
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -499,7 +503,7 @@ private struct ChaptersAndBookmarksPane: View {
                     ForEach(item.chapters) { chapter in
                         let isActive = session.activeChapter?.id == chapter.id
                         Button {
-                            session.seek(to: chapter.startSeconds, recordUndo: true)
+                            jump(to: chapter.startSeconds, label: chapter.title)
                         } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: isActive ? "speaker.wave.2.fill" : "bookmark")
@@ -522,5 +526,23 @@ private struct ChaptersAndBookmarksPane: View {
             }
         }
         .feedback(self)
+    }
+
+    private func jump(to seconds: Double, label: String?) {
+        let current = session.snapshot.currentTimeSeconds
+        if PlaybackPlaceGuard.requiresConfirmation(currentPositionSeconds: current, targetSeconds: seconds, isFinished: false) {
+            pendingJump = PendingPositionJump(
+                mediaId: item.id,
+                mediaKind: item.mediaKind,
+                currentPositionSeconds: current,
+                currentChapterTitle: session.activeChapter?.title,
+                targetSeconds: seconds,
+                targetLabel: label
+            ) {
+                session.seek(to: seconds, recordUndo: true)
+            }
+            return
+        }
+        session.seek(to: seconds, recordUndo: true)
     }
 }

@@ -29,7 +29,7 @@ struct PodcastArtwork: View {
 /// Overcast-style episode row: artwork, title, date with speed-adjusted time left, progress bar, a status
 /// pill (download progress, failure, playing), and swipe actions for Play Next, played and downloads.
 /// Tapping the row opens its details; the artwork is the quick play control.
-struct EpisodeRow: View {
+struct EpisodeRow: View, Equatable {
     @Environment(LocalStore.self) private var store
     @Environment(PlayerSession.self) private var session
     @Environment(DownloadCenter.self) private var downloadCenter
@@ -53,9 +53,27 @@ struct EpisodeRow: View {
     let onDownload: () -> Void
     let onRemoveDownload: () -> Void
 
+    nonisolated static func == (lhs: EpisodeRow, rhs: EpisodeRow) -> Bool {
+        lhs.item == rhs.item
+            && lhs.publishedAt == rhs.publishedAt
+            && lhs.state == rhs.state
+            && lhs.local == rhs.local
+            && lhs.showsPodcastTitle == rhs.showsPodcastTitle
+            && lhs.isActive == rhs.isActive
+            && lhs.isPlaying == rhs.isPlaying
+            && lhs.surface == rhs.surface
+            && lhs.horizontalPadding == rhs.horizontalPadding
+            && lhs.verticalPadding == rhs.verticalPadding
+            && lhs.artworkSize == rhs.artworkSize
+            && lhs.artworkCornerRadius == rhs.artworkCornerRadius
+            && lhs.progressSlot === rhs.progressSlot
+    }
+
     private var isPlayed: Bool { state?.isFinished == true }
+    private var isArchived: Bool { state?.isArchived == true }
+    private var isDone: Bool { isPlayed || isArchived }
     private var isDownloaded: Bool { local?.state == .downloaded }
-    private var position: Double { isPlayed ? 0 : state?.positionSeconds ?? 0 }
+    private var position: Double { isDone ? 0 : state?.positionSeconds ?? 0 }
 
     var body: some View {
         let canPlay = downloadCenter.canPlay(local)
@@ -85,7 +103,7 @@ struct EpisodeRow: View {
                         }
                         Text(item.title)
                             .font(AppFont.rowTitle)
-                            .foregroundStyle(isPlayed ? Theme.textTertiary : isActive ? Theme.accent : Theme.textPrimary)
+                            .foregroundStyle(isDone ? Theme.textTertiary : isActive ? Theme.accent : Theme.textPrimary)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
                         Text(metaLine)
@@ -120,6 +138,20 @@ struct EpisodeRow: View {
         .accessibilityHint(item.mediaKind == .audiobook ? "Opens book details" : "Opens episode details")
         .accessibilityAction { openMedia(item) }
         .accessibilityAction(named: isPlaying ? "Pause" : "Play") { if canPlay { onPlay() } }
+        .contextMenu {
+            if canPlay {
+                Button(isPlaying ? "Pause" : "Play", systemImage: isPlaying ? "pause.fill" : "play.fill", action: onPlay)
+            }
+            Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward", action: onQueueNext)
+            Divider()
+            Button(isPlayed ? "Mark Unplayed" : "Mark Played", systemImage: isPlayed ? "circle" : "checkmark.circle", action: togglePlayed)
+            Button(isArchived ? "Unarchive" : "Archive", systemImage: isArchived ? "tray.and.arrow.up" : "archivebox", action: toggleArchived)
+            if isDownloaded || local?.state == .downloading || local?.state == .queued {
+                Button("Delete Download", systemImage: "trash", role: .destructive, action: onRemoveDownload)
+            } else {
+                Button("Download", systemImage: "arrow.down.circle", action: onDownload)
+            }
+        }
         .rowSwipeActions(
             leading: [SwipeAction(title: "Play Next", systemImage: "text.line.first.and.arrowtriangle.forward", tint: Theme.accent, action: onQueueNext)],
             trailing: trailingActions
@@ -134,6 +166,12 @@ struct EpisodeRow: View {
                 systemImage: isPlayed ? "circle" : "checkmark.circle",
                 tint: Theme.success,
                 action: togglePlayed
+            ),
+            SwipeAction(
+                title: isArchived ? "Unarchive" : "Archive",
+                systemImage: isArchived ? "tray.and.arrow.up" : "archivebox",
+                tint: Theme.warning,
+                action: toggleArchived
             ),
         ]
         if isDownloaded || local?.state == .downloading || local?.state == .queued {
@@ -153,6 +191,8 @@ struct EpisodeRow: View {
         }
         if isPlayed {
             parts.append("Played")
+        } else if isArchived {
+            parts.append("Archived")
         } else if item.durationSeconds > 0 {
             let remaining = max(0, item.durationSeconds - position)
             parts.append(position > 0
@@ -174,6 +214,10 @@ struct EpisodeRow: View {
 
     private func togglePlayed() {
         session.setPlayed(!isPlayed, id: item.id, kind: item.mediaKind)
+    }
+
+    private func toggleArchived() {
+        session.setArchived(!isArchived, id: item.id, kind: item.mediaKind)
     }
 }
 

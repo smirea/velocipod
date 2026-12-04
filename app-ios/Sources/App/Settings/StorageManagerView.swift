@@ -177,7 +177,6 @@ struct StorageManagerView: View {
             VStack(spacing: 0) {
                 ForEach(active) { item in
                     ActiveDownloadRow(item: item, progressSlot: downloadCenter.progressSlot(for: item.id), downloadCenter: downloadCenter)
-                    if item.id != active.last?.id { Divider().padding(.leading, 64) }
                 }
             }
             .background(Theme.surface, in: .rect(cornerRadius: Theme.cornerRadius))
@@ -216,7 +215,6 @@ struct StorageManagerView: View {
                             .rowSwipeActions(trailing: [SwipeAction.destructive("Offload") {
                                 downloadCenter.removeLocalFile(mediaId: item.id, kind: item.local.mediaKind)
                             }])
-                        if item.id != sorted.last?.id { Divider().padding(.leading, 64) }
                     }
                 }
                 .background(Theme.surface, in: .rect(cornerRadius: Theme.cornerRadius))

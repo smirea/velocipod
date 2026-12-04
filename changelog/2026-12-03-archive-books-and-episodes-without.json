@@ -1,0 +1,4 @@
+{
+	"title": "Archive books and episodes without finishing them, cleaner Audiobooks list, and jump guard",
+	"description": "Audiobooks drops row separators and adds an Archived filter. Archive any book or episode to clear it from In Progress and Unplayed without marking it finished, and confirm before a chapter, bookmark, or transcript jump replaces your place."
+}

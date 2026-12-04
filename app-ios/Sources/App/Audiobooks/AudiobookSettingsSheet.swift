@@ -12,6 +12,7 @@ struct AudiobookSettingsSheet: View {
     @Observe private var entry: AudiobookEntry?
     @Observe(AppSettings.current) private var settings
     @State private var confirmsOffload = false
+    @State private var pendingJump: PendingPositionJump?
 
     private static let speeds: [Double] = [0.8, 0.9, 1.0, 1.1, 1.2, 1.25, 1.3, 1.4, 1.5, 1.6, 1.75, 2.0, 2.25, 2.5, 3.0]
 
@@ -44,6 +45,7 @@ struct AudiobookSettingsSheet: View {
             } message: {
                 Text("Frees \(Formatters.bytes(entry?.local?.sizeBytes ?? 0)). Progress and bookmarks stay synced.")
             }
+            .positionJumpAlert($pendingJump, session: session)
         }
         .presentationDetents([.medium, .large])
         .feedback(self)
@@ -134,11 +136,35 @@ struct AudiobookSettingsSheet: View {
             Button(entry.isFinished ? "Mark as Unfinished" : "Mark as Finished", systemImage: entry.isFinished ? "arrow.uturn.backward.circle" : "checkmark.circle") {
                 session.setPlayed(!entry.isFinished, id: bookId, kind: .audiobook)
             }
-            if entry.isInProgress {
+            Button(entry.isArchived ? "Unarchive" : "Archive", systemImage: entry.isArchived ? "tray.and.arrow.up" : "archivebox") {
+                session.setArchived(!entry.isArchived, id: bookId, kind: .audiobook)
+            }
+            if !entry.isFinished, entry.positionSeconds > 5 {
                 Button("Start Over", systemImage: "backward.end.circle") {
-                    store.updateMediaState(id: bookId, kind: .audiobook) { $0.positionSeconds = 0 }
-                    store.write { db in
-                        try db.execute(sql: "DELETE FROM local_playback_position WHERE media_id = ?", arguments: [bookId])
+                    let currentPosition = session.currentItem?.id == bookId
+                        ? session.snapshot.currentTimeSeconds
+                        : entry.positionSeconds
+                    if PlaybackPlaceGuard.requiresConfirmation(
+                        currentPositionSeconds: currentPosition,
+                        targetSeconds: 0,
+                        isFinished: entry.isFinished,
+                        isArchived: entry.isArchived
+                    ) {
+                        let currentChapter = entry.chapterIndex(at: currentPosition).map { entry.book.chapters[$0].title }
+                        pendingJump = PendingPositionJump(
+                            mediaId: bookId,
+                            mediaKind: .audiobook,
+                            currentPositionSeconds: currentPosition,
+                            currentChapterTitle: currentChapter,
+                            targetSeconds: 0,
+                            targetLabel: "the beginning",
+                            confirmTitle: "Start Over",
+                            bookmarkConfirmTitle: "Bookmark Place & Start Over"
+                        ) {
+                            session.resetProgress(id: bookId, kind: .audiobook)
+                        }
+                    } else {
+                        session.resetProgress(id: bookId, kind: .audiobook)
                     }
                 }
             }

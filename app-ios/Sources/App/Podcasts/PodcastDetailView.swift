@@ -4,7 +4,7 @@ import SwiftUI
 enum EpisodeFilter: String, CaseIterable, Identifiable {
     case unplayed = "Unplayed"
     case all = "All"
-    case archive = "Archive"
+    case feed = "Feed"
 
     var id: String { rawValue }
 }
@@ -13,6 +13,14 @@ private struct ViewedMarkKey: Hashable {
     let podcastId: String?
     let lastViewedAt: Date?
     let latestPublishedAt: Date?
+}
+
+/// Bundles `MediaState` and `LocalMedia` into the row identity so `LazyVStack` invalidates rows when
+/// played/archived/download state changes even though the underlying `Episode` catalog row is unchanged.
+private struct EpisodeRowIdentity: Hashable {
+    let id: String
+    let state: MediaState?
+    let local: LocalMedia?
 }
 
 /// One show: header, Unplayed / All / Archive switcher, and its episodes split at the configured recent window.
@@ -24,9 +32,9 @@ struct PodcastDetailView: View {
     @Environment(LocalStore.self) private var store
     @Observe private var podcast: Podcast?
     @Observe private var episodes: [Episode]
-    @Observe(MediaState.all, async: true) private var states
-    @Observe(LocalMedia.all, async: true) private var localMedia
-    @Observe(AppSettings.current, async: true) private var settings
+    @Observe(MediaState.all) private var states
+    @Observe(LocalMedia.all) private var localMedia
+    @Observe(AppSettings.current) private var settings
 
     @State private var filter: EpisodeFilter = .unplayed
     @State private var archive: [ArchiveEpisode]?
@@ -88,7 +96,7 @@ struct PodcastDetailView: View {
                         now: now
                     )
                     storedEpisodes(parts: allParts, window: window, stateById: stateById, localById: localById)
-                case .archive:
+                case .feed:
                     archiveEpisodes(window: window, sortOrder: sortOrder, now: now, stateById: stateById, localById: localById)
                 }
             }
@@ -96,7 +104,7 @@ struct PodcastDetailView: View {
         }
         .refreshable {
             _ = try? await PodcastService().refresh(podcastId: podcastId)
-            if filter == .archive { await loadArchive() }
+            if filter == .feed { await loadArchive() }
         }
         .detailTitle(podcast?.title ?? "Podcast")
         .toolbar {
@@ -111,7 +119,7 @@ struct PodcastDetailView: View {
             }
         }
         .task(id: filter) {
-            if filter == .archive, archive == nil { await loadArchive() }
+            if filter == .feed, archive == nil { await loadArchive() }
         }
         .task(id: viewedKey) {
             markViewedIfNeeded()
@@ -148,9 +156,9 @@ struct PodcastDetailView: View {
                 episodeRow(
                     episode,
                     stateById: stateById,
-                    localById: localById,
-                    showDivider: episode.id != parts.recent.last?.id
+                    localById: localById
                 )
+                .id(EpisodeRowIdentity(id: episode.id, state: stateById[episode.id], local: localById[episode.id]))
             }
             if !parts.older.isEmpty {
                 OlderEpisodesSeparator(label: window.olderLabel)
@@ -158,9 +166,9 @@ struct PodcastDetailView: View {
                     episodeRow(
                         episode,
                         stateById: stateById,
-                        localById: localById,
-                        showDivider: episode.id != parts.older.last?.id
+                        localById: localById
                     )
+                    .id(EpisodeRowIdentity(id: episode.id, state: stateById[episode.id], local: localById[episode.id]))
                 }
             }
         }
@@ -185,17 +193,19 @@ struct PodcastDetailView: View {
                 now: now
             )
             ForEach(parts.recent) { entry in
-                archiveRow(entry, storedById: storedById, stateById: stateById, localById: localById, showDivider: entry.id != parts.recent.last?.id)
+                archiveRow(entry, storedById: storedById, stateById: stateById, localById: localById)
+                    .id(EpisodeRowIdentity(id: entry.id, state: stateById[entry.id], local: localById[entry.id]))
             }
             if !parts.older.isEmpty {
                 OlderEpisodesSeparator(label: window.olderLabel)
                 ForEach(parts.older) { entry in
-                    archiveRow(entry, storedById: storedById, stateById: stateById, localById: localById, showDivider: entry.id != parts.older.last?.id)
+                    archiveRow(entry, storedById: storedById, stateById: stateById, localById: localById)
+                        .id(EpisodeRowIdentity(id: entry.id, state: stateById[entry.id], local: localById[entry.id]))
                 }
             }
         } else if let archiveError {
             ContentUnavailableView {
-                Label("Archive Unavailable", systemImage: "exclamationmark.icloud")
+                Label("Feed Unavailable", systemImage: "exclamationmark.icloud")
             } description: {
                 Text(archiveError)
             } actions: {
@@ -214,13 +224,12 @@ struct PodcastDetailView: View {
         _ entry: ArchiveEpisode,
         storedById: [String: Episode],
         stateById: [String: MediaState],
-        localById: [String: LocalMedia],
-        showDivider: Bool
+        localById: [String: LocalMedia]
     ) -> some View {
         if let stored = storedById[entry.id] {
-            episodeRow(stored, stateById: stateById, localById: localById, showDivider: showDivider)
+            episodeRow(stored, stateById: stateById, localById: localById)
         } else {
-            episodeRow(entry.episode(podcastId: podcastId), stateById: stateById, localById: localById, showDivider: showDivider) {
+            episodeRow(entry.episode(podcastId: podcastId), stateById: stateById, localById: localById) {
                 await materialize(entry)
             }
         }
@@ -230,24 +239,18 @@ struct PodcastDetailView: View {
         _ episode: Episode,
         stateById: [String: MediaState],
         localById: [String: LocalMedia],
-        showDivider: Bool = true,
         prepare: (@MainActor () async -> Void)? = nil
     ) -> some View {
         let state = stateById[episode.id]
         let local = localById[episode.id]
         let item = PlayableItem.make(episode: episode, podcast: podcast, state: state, local: local, settings: settings)
-        return VStack(spacing: 0) {
-            actions.row(item: item, publishedAt: episode.publishedAt, state: state, local: local, prepare: prepare)
-                .environment(\.openMedia, prepare.map { prepare in
-                    OpenMediaAction(tab: openMedia.tab) { item in
-                        openMedia(item)
-                        Task { await prepare() }
-                    }
-                } ?? openMedia)
-            if showDivider {
-                Divider().padding(.leading, Theme.margin + 64)
-            }
-        }
+        return actions.row(item: item, publishedAt: episode.publishedAt, state: state, local: local, prepare: prepare)
+            .environment(\.openMedia, prepare.map { prepare in
+                OpenMediaAction(tab: openMedia.tab) { item in
+                    openMedia(item)
+                    Task { await prepare() }
+                }
+            } ?? openMedia)
     }
 
     private func header(_ podcast: Podcast, recentUnplayed: Int, olderUnplayed: Int) -> some View {

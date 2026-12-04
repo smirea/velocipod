@@ -7,6 +7,7 @@ enum AudiobookFilter: String, CaseIterable, Identifiable {
     case all
     case unstarted
     case finished
+    case archived
     case series
 
     var id: String { rawValue }
@@ -18,6 +19,7 @@ enum AudiobookFilter: String, CaseIterable, Identifiable {
         case .all: "All"
         case .unstarted: "Unstarted"
         case .finished: "Finished"
+        case .archived: "Archived"
         case .series: "Series"
         }
     }
@@ -29,6 +31,7 @@ enum AudiobookFilter: String, CaseIterable, Identifiable {
         case .all: true
         case .unstarted: entry.isUnstarted
         case .finished: entry.isFinished
+        case .archived: entry.isArchived
         case .series: !entry.book.series.isEmpty
         }
     }
@@ -145,6 +148,8 @@ struct AudiobooksTabView: View {
             return filtered.sorted { ($0.state?.lastHeardAt ?? .distantPast) > ($1.state?.lastHeardAt ?? .distantPast) }
         case .finished:
             return filtered.sorted { ($0.state?.finishedAt ?? .distantPast) > ($1.state?.finishedAt ?? .distantPast) }
+        case .archived:
+            return filtered.sorted { ($0.state?.updatedAt ?? .distantPast) > ($1.state?.updatedAt ?? .distantPast) }
         case .downloaded:
             return filtered.sorted { ($0.local?.downloadedAt ?? .distantPast) > ($1.local?.downloadedAt ?? .distantPast) }
         default:
@@ -182,6 +187,7 @@ struct AudiobooksTabView: View {
             if entry.isDownloaded { counts[.downloaded, default: 0] += 1 }
             if entry.isUnstarted { counts[.unstarted, default: 0] += 1 }
             if entry.isFinished { counts[.finished, default: 0] += 1 }
+            if entry.isArchived { counts[.archived, default: 0] += 1 }
             if !entry.book.series.isEmpty { counts[.series, default: 0] += 1 }
         }
         return ScrollView(.horizontal, showsIndicators: false) {
@@ -214,10 +220,9 @@ struct AudiobooksTabView: View {
     }
 
     private func list(_ visible: [AudiobookEntry]) -> some View {
-        LazyVStack(spacing: 0) {
+        LazyVStack(spacing: 2) {
             ForEach(visible) { entry in
                 row(entry)
-                Divider().padding(.leading, Theme.margin + 64 + 12)
             }
         }
     }
@@ -238,13 +243,22 @@ struct AudiobooksTabView: View {
             leading: [SwipeAction(title: "Play Next", systemImage: "text.line.first.and.arrowtriangle.forward", tint: Theme.accent) {
                 onQueueNext(entry.playableItem(settings: settings))
             }],
-            trailing: [SwipeAction(
-                title: entry.isFinished ? "Mark Unfinished" : "Mark Finished",
-                systemImage: entry.isFinished ? "arrow.uturn.backward" : "checkmark.circle",
-                tint: Theme.success
-            ) {
-                session.setPlayed(!entry.isFinished, id: entry.id, kind: .audiobook)
-            }] + downloadSwipe(entry)
+            trailing: [
+                SwipeAction(
+                    title: entry.isFinished ? "Mark Unfinished" : "Mark Finished",
+                    systemImage: entry.isFinished ? "arrow.uturn.backward" : "checkmark.circle",
+                    tint: Theme.success
+                ) {
+                    session.setPlayed(!entry.isFinished, id: entry.id, kind: .audiobook)
+                },
+                SwipeAction(
+                    title: entry.isArchived ? "Unarchive" : "Archive",
+                    systemImage: entry.isArchived ? "tray.and.arrow.up" : "archivebox",
+                    tint: Theme.warning
+                ) {
+                    session.setArchived(!entry.isArchived, id: entry.id, kind: .audiobook)
+                },
+            ] + downloadSwipe(entry)
         )
         .contextMenu { menu(entry) }
     }
@@ -288,6 +302,9 @@ struct AudiobooksTabView: View {
         }
         Button(entry.isFinished ? "Mark Unfinished" : "Mark Finished", systemImage: entry.isFinished ? "arrow.uturn.backward" : "checkmark.circle") {
             session.setPlayed(!entry.isFinished, id: entry.id, kind: .audiobook)
+        }
+        Button(entry.isArchived ? "Unarchive" : "Archive", systemImage: entry.isArchived ? "tray.and.arrow.up" : "archivebox") {
+            session.setArchived(!entry.isArchived, id: entry.id, kind: .audiobook)
         }
     }
 
@@ -391,7 +408,7 @@ struct AudiobookRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(entry.book.title)
                     .font(AppFont.rowTitle)
-                    .foregroundStyle(Theme.textPrimary)
+                    .foregroundStyle(entry.isArchived ? Theme.textSecondary : Theme.textPrimary)
                     .lineLimit(2)
                 Text(entry.book.authors.joined(separator: ", "))
                     .font(AppFont.rowDetail)
@@ -454,7 +471,7 @@ struct AudiobookCard: View {
             }
             Text(entry.book.title)
                 .font(AppFont.rowTitle)
-                .foregroundStyle(Theme.textPrimary)
+                .foregroundStyle(entry.isArchived ? Theme.textSecondary : Theme.textPrimary)
                 .lineLimit(2)
             Text(entry.book.primaryAuthor)
                 .font(AppFont.rowDetail)

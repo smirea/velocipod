@@ -40,9 +40,9 @@ final class PlayerSession {
 
     /// Smart Resume tracking.
     @ObservationIgnored private var pausedAt: Date?
-    /// The item that just played to its end. The stop that follows (the end-of-item pause, or loading the next
-    /// Queue item) must not save its end position as unfinished progress, or it reads as in progress again.
-    @ObservationIgnored private var finishedItemId: String?
+    /// The item that just finished or was archived. The stop that follows (the end-of-item pause, or loading
+    /// the next Queue item) must not flush its old position or clear `isArchived`.
+    @ObservationIgnored private var endedItemId: String?
     @ObservationIgnored private var lastLocalPositionWrite = Date.distantPast
     @ObservationIgnored private var lastSyncedPositionWrite = Date.distantPast
     @ObservationIgnored private var lastSyncedSmartSpeedSaved: Double = 0
@@ -211,11 +211,14 @@ final class PlayerSession {
     /// (a pause, backgrounding, loading another item) would save its old position back as unfinished progress.
     func setPlayed(_ played: Bool, id: String, kind: MediaKind) {
         let finishesLoaded = played && currentItem?.id == id
-        if finishesLoaded { finishedItemId = id }
+        if finishesLoaded { endedItemId = id }
         store.updateMediaState(id: id, kind: kind) { state in
             state.isFinished = played
             state.finishedAt = played ? .now : nil
-            if played { state.positionSeconds = 0 }
+            if played {
+                state.isArchived = false
+                state.positionSeconds = 0
+            }
         }
         guard played else { return }
         store.modify(Playlist.self, id: Playlist.queueID) { queue in
@@ -227,6 +230,50 @@ final class PlayerSession {
         }
         if finishesLoaded {
             endFinishedItem(id, continues: isPlaying && continuousPlayback)
+        }
+    }
+
+    /// Marks an item done without finishing it: drops it from In Progress, Listen, Queue, and show badges while
+    /// preserving its saved position and keeping `isFinished = false`. Unloads if currently loaded.
+    func setArchived(_ archived: Bool, id: String, kind: MediaKind) {
+        let endsLoaded = archived && currentItem?.id == id
+        let currentPosition = endsLoaded ? snapshot.currentTimeSeconds : nil
+        if endsLoaded { endedItemId = id }
+        store.updateMediaState(id: id, kind: kind) { state in
+            state.isArchived = archived
+            if archived {
+                state.isFinished = false
+                state.finishedAt = nil
+                if let currentPosition, currentPosition > 0 {
+                    state.positionSeconds = currentPosition
+                }
+            }
+        }
+        guard archived else { return }
+        if let currentPosition, currentPosition > 0 {
+            store.saveLocalPosition(mediaId: id, positionSeconds: currentPosition)
+        }
+        store.modify(Playlist.self, id: Playlist.queueID) { queue in
+            queue.itemIds.removeAll { $0 == id }
+            queue.updatedAt = .now
+        }
+        if endsLoaded {
+            endFinishedItem(id, continues: isPlaying && continuousPlayback, wasArchived: true)
+        }
+    }
+
+    func resetProgress(id: String, kind: MediaKind) {
+        store.updateMediaState(id: id, kind: kind) { state in
+            state.positionSeconds = 0
+            state.isFinished = false
+            state.finishedAt = nil
+            state.isArchived = false
+        }
+        store.write { db in
+            try db.execute(sql: "DELETE FROM local_playback_position WHERE media_id = ?", arguments: [id])
+        }
+        if currentItem?.id == id {
+            seek(to: 0, recordUndo: true)
         }
     }
 
@@ -243,7 +290,7 @@ final class PlayerSession {
     func seek(to seconds: Double, recordUndo: Bool = true, bypassSkipAtStart: Bool = true) {
         guard let item = currentItem else { return }
         let clamped = max(0, min(item.durationSeconds, seconds))
-        finishedItemId = nil
+        endedItemId = nil
         let previous = snapshot.currentTimeSeconds
         if recordUndo && abs(clamped - previous) >= 30 {
             armUndoSeek(from: previous)
@@ -384,10 +431,21 @@ final class PlayerSession {
     func addBookmark(title: String = "", note: String = "") {
         guard let item = currentItem else { return }
         let label = title.isEmpty ? (activeChapter?.title ?? Formatters.clock(snapshot.currentTimeSeconds)) : title
-        let bookmark = Bookmark(
-            mediaKind: item.mediaKind,
+        saveBookmark(
             mediaId: item.id,
+            mediaKind: item.mediaKind,
             positionSeconds: snapshot.currentTimeSeconds,
+            title: label,
+            note: note
+        )
+    }
+
+    func saveBookmark(mediaId: String, mediaKind: MediaKind, positionSeconds: Double, title: String = "", note: String = "") {
+        let label = title.isEmpty ? Formatters.clock(positionSeconds) : title
+        let bookmark = Bookmark(
+            mediaKind: mediaKind,
+            mediaId: mediaId,
+            positionSeconds: max(0, positionSeconds),
             title: label,
             note: note
         )
@@ -535,7 +593,12 @@ final class PlayerSession {
             lastNowPlayingChapterIndex = activeChapterIndex
             activeChapterTitle = activeChapter?.title
             pausedAt = autoplay ? nil : pausedSince
-            if autoplay { engine.play() }
+            if autoplay {
+                if stored?.state?.isArchived == true {
+                    store.updateMediaState(id: item.id, kind: item.mediaKind) { $0.isArchived = false }
+                }
+                engine.play()
+            }
             loadNowPlayingArtwork(for: hydrated)
             updateNowPlayingInfo()
         } catch {
@@ -560,7 +623,7 @@ final class PlayerSession {
                 self.isPlaying = snap.isPlaying
                 if snap.isPlaying {
                     self.pausedAt = nil
-                    self.finishedItemId = nil
+                    self.endedItemId = nil
                 }
                 self.updateNowPlayingInfo()
             }
@@ -598,7 +661,7 @@ final class PlayerSession {
         let now = Date.now
 
         // High-frequency local-only position persistence every 5s (zero sync churn, minimal DB observer churn).
-        if snap.isPlaying && item.id != finishedItemId && now.timeIntervalSince(lastLocalPositionWrite) >= 5.0 {
+        if snap.isPlaying && item.id != endedItemId && now.timeIntervalSince(lastLocalPositionWrite) >= 5.0 {
             lastLocalPositionWrite = now
             store.saveLocalPosition(mediaId: item.id, positionSeconds: snap.currentTimeSeconds)
         }
@@ -627,7 +690,7 @@ final class PlayerSession {
     private func handleItemFinished() {
         guard let finished = currentItem else { return }
         flushProgressToSync(isFinished: true)
-        finishedItemId = finished.id
+        endedItemId = finished.id
 
         // Remove from Queue if present.
         store.modify(Playlist.self, id: Playlist.queueID) { queue in
@@ -644,11 +707,11 @@ final class PlayerSession {
 
     /// A finished item never stays loaded: the next playable Queue item replaces it, or the player unloads so the
     /// mini player and Listen drop it.
-    private func endFinishedItem(_ id: String, continues: Bool) {
+    private func endFinishedItem(_ id: String, continues: Bool, wasArchived: Bool = false) {
         let finished = currentItem
         guard continues else {
             unload()
-            if let finished { offerNextSteps(after: finished) }
+            if let finished { offerNextSteps(after: finished, wasArchived: wasArchived) }
             return
         }
         Task {
@@ -656,7 +719,7 @@ final class PlayerSession {
             guard currentItem?.id == id else { return }
             guard let next else {
                 unload()
-                if let finished { offerNextSteps(after: finished) }
+                if let finished { offerNextSteps(after: finished, wasArchived: wasArchived) }
                 return
             }
             // A downloaded next item replaces the finished one in place, keeping the audio session active so
@@ -692,7 +755,7 @@ final class PlayerSession {
     }
 
     /// "When I'm done with something": offer the show's next episode and the reverse queue's top (Back to).
-    private func offerNextSteps(after finished: PlayableItem) {
+    private func offerNextSteps(after finished: PlayableItem, wasArchived: Bool) {
         let isOnline = downloads.isOnline
         Task {
             let picks = try? await store.read { db -> (next: String?, back: String?) in
@@ -713,7 +776,7 @@ final class PlayerSession {
             let next = if let id = picks.next { await buildPlayableItem(mediaId: id) } else { PlayableItem?.none }
             let back = if let id = picks.back { await buildPlayableItem(mediaId: id) } else { PlayableItem?.none }
             guard activeMediaId == nil, next != nil || back != nil else { return }
-            finishedPrompt = FinishedPrompt(finished: finished, next: next, back: back)
+            finishedPrompt = FinishedPrompt(finished: finished, next: next, back: back, wasArchived: wasArchived)
         }
     }
 
@@ -734,7 +797,7 @@ final class PlayerSession {
     }
 
     private func flushProgressToSync(isFinished: Bool) {
-        guard let item = currentItem, isFinished || item.id != finishedItemId else { return }
+        guard let item = currentItem, isFinished || item.id != endedItemId else { return }
         lastSyncedPositionWrite = .now
         let pos = isFinished ? 0 : snapshot.currentTimeSeconds
         let savedDelta = max(0, snapshot.smartSpeedSavedSeconds - lastSyncedSmartSpeedSaved)
@@ -894,4 +957,5 @@ struct FinishedPrompt: Equatable {
     let finished: PlayableItem
     let next: PlayableItem?
     let back: PlayableItem?
+    var wasArchived: Bool = false
 }

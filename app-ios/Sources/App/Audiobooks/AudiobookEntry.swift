@@ -10,6 +10,7 @@ struct AudiobookEntry: Identifiable, Hashable, Sendable {
 
     var id: String { book.id }
     var isFinished: Bool { state?.isFinished ?? false }
+    var isArchived: Bool { state?.isArchived ?? false }
     var isDownloaded: Bool { local?.state == .downloaded }
     var isPinned: Bool { local?.isPinned ?? false }
 
@@ -19,8 +20,8 @@ struct AudiobookEntry: Identifiable, Hashable, Sendable {
         return max(state?.positionSeconds ?? 0, localPositionSeconds ?? 0)
     }
 
-    var isInProgress: Bool { !isFinished && positionSeconds > 5 }
-    var isUnstarted: Bool { !isFinished && !isInProgress }
+    var isInProgress: Bool { !isFinished && !isArchived && positionSeconds > 5 }
+    var isUnstarted: Bool { !isFinished && !isArchived && !isInProgress }
 
     var progress: Double {
         if isFinished { return 1 }
@@ -34,6 +35,7 @@ struct AudiobookEntry: Identifiable, Hashable, Sendable {
 
     func remainingLabel(settings: AppSettings) -> String {
         if isFinished { return "Finished" }
+        if isArchived { return "Archived" }
         if !isInProgress { return Formatters.duration(book.durationSeconds / max(0.5, speed(settings: settings))) }
         return Formatters.remaining(book.durationSeconds - positionSeconds, rate: speed(settings: settings))
     }

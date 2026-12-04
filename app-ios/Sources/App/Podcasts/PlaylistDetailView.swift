@@ -52,7 +52,7 @@ struct PlaylistDetailView: View {
                     showsPodcastTitle: true
                 )
                 .listRowInsets(EdgeInsets())
-                .listRowSeparatorTint(Theme.separator)
+                .listRowSeparator(.hidden)
             }
             .onMove(perform: isQueue ? { source, destination in move(source, to: destination, visible: items) } : nil)
         }

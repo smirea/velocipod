@@ -23,6 +23,7 @@ struct AudiobookDetailView: View {
     @State private var loadingPDF = false
     @State private var errorMessage: String?
     @State private var confirmsOffload = false
+    @State private var pendingJump: PendingPositionJump?
 
     enum Pane: String, CaseIterable, Identifiable {
         case chapters = "Chapters"
@@ -77,6 +78,7 @@ struct AudiobookDetailView: View {
         } message: {
             Text("Your progress stays synced. You can download the book again anytime.")
         }
+        .positionJumpAlert($pendingJump, session: session)
         .feedback(self)
     }
 
@@ -113,6 +115,9 @@ struct AudiobookDetailView: View {
                     }
                     Button(entry.isFinished ? "Mark Unfinished" : "Mark Finished", systemImage: entry.isFinished ? "arrow.uturn.backward" : "checkmark.circle") {
                         session.setPlayed(!entry.isFinished, id: book.id, kind: .audiobook)
+                    }
+                    Button(entry.isArchived ? "Unarchive" : "Archive", systemImage: entry.isArchived ? "tray.and.arrow.up" : "archivebox") {
+                        session.setArchived(!entry.isArchived, id: book.id, kind: .audiobook)
                     }
                 }
             }
@@ -193,6 +198,13 @@ struct AudiobookDetailView: View {
                     .foregroundStyle(Theme.textSecondary)
                 }
                 .accessibilityElement(children: .combine)
+            } else if entry.isArchived {
+                Label(
+                    entry.positionSeconds > 5 ? "Archived at \(Formatters.clock(entry.positionSeconds))" : "Archived",
+                    systemImage: "archivebox"
+                )
+                .font(AppFont.rowDetail)
+                .foregroundStyle(Theme.textSecondary)
             }
 
             HStack(spacing: 10) {
@@ -253,7 +265,7 @@ struct AudiobookDetailView: View {
     private func playTitle(_ entry: AudiobookEntry, isActive: Bool) -> String {
         if isActive { return isPlaying ? "Pause" : "Resume" }
         if entry.isFinished { return "Listen Again" }
-        if entry.isInProgress { return "Resume" }
+        if entry.isInProgress || (entry.isArchived && entry.positionSeconds > 5) { return "Resume" }
         return "Play"
     }
 
@@ -315,9 +327,33 @@ struct AudiobookDetailView: View {
 
     // MARK: Chapters & bookmarks
 
-    private func play(_ entry: AudiobookEntry, from seconds: Double) {
-        let item = entry.playableItem(settings: settings, startAt: seconds)
-        if let onPlayFrom { onPlayFrom(item, seconds) } else { onPlay(item) }
+    private func play(_ entry: AudiobookEntry, from seconds: Double, label: String?) {
+        let perform = {
+            let item = entry.playableItem(settings: settings, startAt: seconds)
+            if let onPlayFrom { onPlayFrom(item, seconds) } else { onPlay(item) }
+        }
+        let currentPosition = session.currentItem?.id == entry.id
+            ? session.snapshot.currentTimeSeconds
+            : entry.positionSeconds
+        if PlaybackPlaceGuard.requiresConfirmation(
+            currentPositionSeconds: currentPosition,
+            targetSeconds: seconds,
+            isFinished: entry.isFinished,
+            isArchived: entry.isArchived
+        ) {
+            let currentChapter = entry.chapterIndex(at: currentPosition).map { entry.book.chapters[$0].title }
+            pendingJump = PendingPositionJump(
+                mediaId: entry.id,
+                mediaKind: .audiobook,
+                currentPositionSeconds: currentPosition,
+                currentChapterTitle: currentChapter,
+                targetSeconds: seconds,
+                targetLabel: label,
+                perform: perform
+            )
+            return
+        }
+        perform()
     }
 
     @ViewBuilder
@@ -335,7 +371,7 @@ struct AudiobookDetailView: View {
                         isPast: current.map { index < $0 } ?? entry.isFinished,
                         speed: entry.speed(settings: settings)
                     ) {
-                        play(entry, from: chapter.startSeconds)
+                        play(entry, from: chapter.startSeconds, label: chapter.title)
                     }
                     .disabled(!canPlay)
                     Divider()
@@ -353,8 +389,9 @@ struct AudiobookDetailView: View {
             let canPlay = downloadCenter.canPlay(entry.local)
             LazyVStack(spacing: 0) {
                 ForEach(bookmarks) { bookmark in
+                    let bookmarkLabel = bookmark.title.isEmpty ? "Bookmark" : bookmark.title
                     BookmarkRow(bookmark: bookmark, chapter: entry.chapterIndex(at: bookmark.positionSeconds).map { entry.book.chapters[$0].title }) {
-                        play(entry, from: bookmark.positionSeconds)
+                        play(entry, from: bookmark.positionSeconds, label: bookmarkLabel)
                     }
                     .disabled(!canPlay)
                     .unavailable(!canPlay)

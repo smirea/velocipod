@@ -15,6 +15,7 @@ struct EpisodeDetailView: View {
 
     @State private var pane: Pane = .notes
     @State private var fallbackChapters: [MediaChapter] = []
+    @State private var pendingJump: PendingPositionJump?
 
     enum Pane: String, CaseIterable, Identifiable {
         case notes = "Show Notes"
@@ -38,6 +39,7 @@ struct EpisodeDetailView: View {
             }
         }
         .task(id: entry?.episode) { await loadFallbackChapters() }
+        .positionJumpAlert($pendingJump, session: session)
         .feedback(self)
     }
 
@@ -82,6 +84,9 @@ struct EpisodeDetailView: View {
                     }
                     Button(entry.isFinished ? "Mark Unplayed" : "Mark Played", systemImage: entry.isFinished ? "circle" : "checkmark.circle") {
                         session.setPlayed(!entry.isFinished, id: entry.id, kind: .episode)
+                    }
+                    Button(entry.isArchived ? "Unarchive" : "Archive", systemImage: entry.isArchived ? "tray.and.arrow.up" : "archivebox") {
+                        session.setArchived(!entry.isArchived, id: entry.id, kind: .episode)
                     }
                 }
             }
@@ -168,6 +173,13 @@ struct EpisodeDetailView: View {
                     .foregroundStyle(Theme.textSecondary)
                 }
                 .accessibilityElement(children: .combine)
+            } else if entry.isArchived {
+                Label(
+                    entry.positionSeconds > 5 ? "Archived at \(Formatters.clock(entry.positionSeconds))" : "Archived",
+                    systemImage: "archivebox"
+                )
+                .font(AppFont.rowDetail)
+                .foregroundStyle(Theme.textSecondary)
             }
 
             HStack(spacing: 10) {
@@ -212,7 +224,7 @@ struct EpisodeDetailView: View {
     private func playTitle(_ entry: EpisodeEntry, isActive: Bool, isPlaying: Bool) -> String {
         if isActive { return isPlaying ? "Pause" : "Resume" }
         if entry.isFinished { return "Play Again" }
-        if entry.isInProgress { return "Resume" }
+        if entry.isInProgress || (entry.isArchived && entry.positionSeconds > 5) { return "Resume" }
         return "Play"
     }
 
@@ -247,7 +259,29 @@ struct EpisodeDetailView: View {
                     speed: item.effectiveConfig.speed,
                     tint: Theme.podcastAccent
                 ) {
-                    session.play(item: item, startAt: chapter.startSeconds)
+                    let currentPosition = session.currentItem?.id == entry.id
+                        ? session.snapshot.currentTimeSeconds
+                        : entry.positionSeconds
+                    if PlaybackPlaceGuard.requiresConfirmation(
+                        currentPositionSeconds: currentPosition,
+                        targetSeconds: chapter.startSeconds,
+                        isFinished: entry.isFinished,
+                        isArchived: entry.isArchived
+                    ) {
+                        let currentChapter = chapters.last { currentPosition >= $0.startSeconds - 0.1 }?.title
+                        pendingJump = PendingPositionJump(
+                            mediaId: entry.id,
+                            mediaKind: .episode,
+                            currentPositionSeconds: currentPosition,
+                            currentChapterTitle: currentChapter,
+                            targetSeconds: chapter.startSeconds,
+                            targetLabel: chapter.title
+                        ) {
+                            session.play(item: item, startAt: chapter.startSeconds)
+                        }
+                    } else {
+                        session.play(item: item, startAt: chapter.startSeconds)
+                    }
                 }
                 .disabled(!canPlay)
                 Divider()

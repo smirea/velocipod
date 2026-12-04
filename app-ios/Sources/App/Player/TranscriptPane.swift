@@ -7,6 +7,7 @@ struct TranscriptPane: View {
     let item: PlayableItem
     let transcriptKey: String
     let session: PlayerSession
+    @Binding var pendingJump: PendingPositionJump?
 
     @State private var loaded: Loaded?
     @State private var failure: String?
@@ -74,8 +75,26 @@ struct TranscriptPane: View {
             .environment(\.openURL, OpenURLAction { url in
                 guard let index = TranscriptParagraphView.sentenceIndex(from: url),
                       loaded.transcript.sentences.indices.contains(index) else { return .systemAction }
-                following = true
-                session.seek(to: loaded.transcript.sentences[index].start, recordUndo: true)
+                let target = loaded.transcript.sentences[index].start
+                let current = session.snapshot.currentTimeSeconds
+                let perform = {
+                    following = true
+                    session.seek(to: target, recordUndo: true)
+                }
+                if PlaybackPlaceGuard.requiresConfirmation(currentPositionSeconds: current, targetSeconds: target, isFinished: false) {
+                    let targetChapter = item.chapters.last { target >= $0.startSeconds - 0.1 }?.title
+                    pendingJump = PendingPositionJump(
+                        mediaId: item.id,
+                        mediaKind: item.mediaKind,
+                        currentPositionSeconds: current,
+                        currentChapterTitle: session.activeChapter?.title,
+                        targetSeconds: target,
+                        targetLabel: targetChapter,
+                        perform: perform
+                    )
+                } else {
+                    perform()
+                }
                 return .handled
             })
             .onScrollPhaseChange { _, phase in

@@ -139,9 +139,12 @@ private struct FinishedMiniBar: View {
     var body: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
-                Label("Finished", systemImage: "checkmark.circle.fill")
+                Label(
+                    prompt.wasArchived ? "Archived" : "Finished",
+                    systemImage: prompt.wasArchived ? "archivebox.fill" : "checkmark.circle.fill"
+                )
                     .font(AppFont.badge)
-                    .foregroundStyle(Theme.success)
+                    .foregroundStyle(prompt.wasArchived ? Theme.warning : Theme.success)
                 if !isInline {
                     Text(prompt.finished.title)
                         .font(AppFont.rowTitle)
