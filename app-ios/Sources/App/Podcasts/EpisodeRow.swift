@@ -69,7 +69,6 @@ struct EpisodeRow: View {
                     tint: item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent
                 )
                 .frame(width: artworkSize, height: artworkSize)
-                .overlay(alignment: .bottomTrailing) { PlayBadge(isPlaying: isPlaying) }
             }
             .buttonStyle(.plain)
             .disabled(!canPlay)
@@ -175,21 +174,6 @@ struct EpisodeRow: View {
 
     private func togglePlayed() {
         session.setPlayed(!isPlayed, id: item.id, kind: item.mediaKind)
-    }
-}
-
-/// The small play / pause disc on row artwork that marks it as the quick play control.
-struct PlayBadge: View {
-    let isPlaying: Bool
-
-    var body: some View {
-        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-            .font(.system(size: 9, weight: .bold))
-            .foregroundStyle(.white)
-            .frame(width: 20, height: 20)
-            .background(.black.opacity(0.6), in: .circle)
-            .padding(3)
-            .accessibilityHidden(true)
     }
 }
 
