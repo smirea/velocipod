@@ -415,7 +415,7 @@ async function runHarnessOnPrompt(opts: {
           "--system-prompt-override",
           "You are a podcast ad detector. Return ONLY valid JSON matching the requested schema. Never invoke tools.",
           "--max-turns",
-          "1",
+          "4",
         ];
         if (opts.reasoningEffort && opts.reasoningEffort !== "default") {
           args.push("--reasoning-effort", opts.reasoningEffort);

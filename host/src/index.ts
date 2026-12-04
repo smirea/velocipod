@@ -234,6 +234,7 @@ async function main() {
         words = result.words;
         writeFileSync(paths.transcript, JSON.stringify(transcript));
         writeFileSync(paths.words, JSON.stringify(words));
+        writeFileSync(paths.meta, JSON.stringify({ id: episode.id, audioHash: sha256 }, null, 2));
       }
 
       // 4. Harness-driven ad detection + 10 ms acoustic boundary snapping.

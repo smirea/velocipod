@@ -119,6 +119,11 @@ async function setup(port: number, envName: string) {
 
   const uid = process.getuid?.() ?? Number((await run(["id", "-u"])).stdout.trim());
   await run(["launchctl", "bootout", `gui/${uid}/${LABEL}`], { allowFailure: true });
+  for (let i = 0; i < 20; i++) {
+    const check = await run(["launchctl", "print", `gui/${uid}/${LABEL}`], { allowFailure: true });
+    if (check.code !== 0) break;
+    await Bun.sleep(150);
+  }
 
   const bunDir = resolve(bunPath, "..");
   writeFileSync(PLIST_PATH, buildPlist({ envManagerPath, bunDir, envName, port }));
