@@ -17,10 +17,13 @@ const bool = (name: string) => integer(name, { mode: "boolean" });
 
 export const SETTINGS_ID = "settings";
 export const QUEUE_PLAYLIST_ID = "queue";
+export const HOST_STATUS_ID = "primary";
 
 export const MEDIA_KINDS = ["audiobook", "episode"] as const;
 export const PLAYLIST_KINDS = ["queue", "smart"] as const;
 export const PLAYLIST_SORTS = ["newest", "oldest", "manual", "shortest", "longest"] as const;
+export const MIRROR_STATUSES = ["pending", "processing", "ready", "evicted", "failed"] as const;
+export const SKIP_SEGMENT_KINDS = ["intro", "outro", "ad", "sponsor", "manual"] as const;
 
 export const audiobooks = sqliteTable("audiobooks", {
   /** ASIN for Audible exports, or deterministic UUIDv8 for other sources. */
@@ -142,8 +145,49 @@ export const settings = sqliteTable("settings", {
   playback: json("playback").notNull().default({}),
   storage: json("storage").notNull().default({}),
   podcasts: json("podcasts").notNull().default({}),
+  host: json("host").notNull().default({}),
   stats: json("stats").notNull().default({}),
   updatedAt: text("updated_at").notNull().default(""),
+});
+
+/** Per-episode mirror & ad-detection state written by the home Mac host so RSS polls never overwrite it. */
+export const episodeMirrors = sqliteTable("episode_mirrors", {
+  /** Matches `episodes.id`. */
+  id: text("id").primaryKey(),
+  status: text("status", { enum: MIRROR_STATUSES }).notNull().default("pending"),
+  audioSizeBytes: integer("audio_size_bytes").notNull().default(0),
+  /** SHA-256 hex of the canonical archived audio bytes on the host's external drive. */
+  audioHash: text("audio_hash").notNull().default(""),
+  durationSeconds: real("duration_seconds").notNull().default(0),
+  integratedLufs: real("integrated_lufs"),
+  /** `[{ startSeconds, endSeconds, kind, confidence?, label?, enabled }]` matching Swift's `SkipSegment`. */
+  skipSegments: json("skip_segments").notNull().default([]),
+  hasTranscript: bool("has_transcript").notNull().default(false),
+  /** Harness/model/effort label used to produce `skipSegments`, e.g. `grok/grok-4.7/medium`. */
+  processedWith: text("processed_with").notNull().default(""),
+  processedAt: text("processed_at"),
+  error: text("error"),
+  updatedAt: text("updated_at").notNull(),
+});
+
+/** Singleton row (`id = "primary"`) published by the home Mac host: Tailscale endpoint, drive stats, harness catalog. */
+export const hostStatus = sqliteTable("host_status", {
+  id: text("id").primaryKey(),
+  endpointUrl: text("endpoint_url").notNull().default(""),
+  hostName: text("host_name").notNull().default(""),
+  driveName: text("drive_name").notNull().default(""),
+  driveMounted: bool("drive_mounted").notNull().default(false),
+  driveTotalBytes: integer("drive_total_bytes").notNull().default(0),
+  driveFreeBytes: integer("drive_free_bytes").notNull().default(0),
+  archiveUsedBytes: integer("archive_used_bytes").notNull().default(0),
+  archiveEpisodeCount: integer("archive_episode_count").notNull().default(0),
+  queueDepth: integer("queue_depth").notNull().default(0),
+  processingEpisodeId: text("processing_episode_id"),
+  /** `[{ id, label, available, detail?, defaultModel?, models: [{ id, label, reasoningEfforts, defaultEffort? }] }]` */
+  harnesses: json("harnesses").notNull().default([]),
+  lastSeenAt: text("last_seen_at").notNull(),
+  lastError: text("last_error"),
+  updatedAt: text("updated_at").notNull(),
 });
 
 export const SYNCED_TABLES = {
@@ -154,6 +198,8 @@ export const SYNCED_TABLES = {
   playlists,
   bookmarks,
   settings,
+  episode_mirrors: episodeMirrors,
+  host_status: hostStatus,
 } as const;
 
 export type SyncedTable = keyof typeof SYNCED_TABLES;
@@ -165,6 +211,28 @@ const chapterSchema = z.object({
   title: z.string(),
   startSeconds: z.number().nonnegative(),
   endSeconds: z.number().nonnegative(),
+});
+const skipSegmentSchema = z.object({
+  startSeconds: z.number().nonnegative(),
+  endSeconds: z.number().nonnegative(),
+  kind: z.enum(SKIP_SEGMENT_KINDS),
+  confidence: z.number().min(0).max(1).nullable().optional(),
+  label: z.string().nullable().optional(),
+  enabled: z.boolean(),
+});
+const harnessModelSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  reasoningEfforts: z.array(z.string()),
+  defaultEffort: z.string().nullable().optional(),
+});
+const harnessInfoSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  available: z.boolean(),
+  detail: z.string().nullable().optional(),
+  defaultModel: z.string().nullable().optional(),
+  models: z.array(harnessModelSchema),
 });
 const nonNegativeNumber = z.number().nonnegative();
 const nonNegativeInt = z.number().int().nonnegative();
@@ -212,7 +280,22 @@ export const schema = defineSchema({
       playback: objectRecord,
       storage: objectRecord,
       podcasts: objectRecord,
+      host: objectRecord,
       stats: objectRecord,
+    },
+    episode_mirrors: {
+      status: z.enum(MIRROR_STATUSES),
+      audioSizeBytes: nonNegativeInt,
+      durationSeconds: nonNegativeNumber,
+      skipSegments: z.array(skipSegmentSchema),
+    },
+    host_status: {
+      driveTotalBytes: nonNegativeInt,
+      driveFreeBytes: nonNegativeInt,
+      archiveUsedBytes: nonNegativeInt,
+      archiveEpisodeCount: nonNegativeInt,
+      queueDepth: nonNegativeInt,
+      harnesses: z.array(harnessInfoSchema),
     },
   },
 });

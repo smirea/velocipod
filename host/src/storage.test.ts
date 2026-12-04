@@ -1,0 +1,156 @@
+import { describe, expect, test } from "bun:test";
+import { planHostArchive } from "./storage";
+import {
+  DEFAULT_HOST_SETTINGS,
+  DEFAULT_PODCAST_SETTINGS,
+  type EpisodeMirrorRecord,
+  type SyncedEpisode,
+  type SyncedMediaState,
+  type SyncedPodcast,
+} from "./types";
+
+const NOW = new Date("2026-12-04T12:00:00Z");
+const MB = 1024 * 1024;
+
+function podcast(id: string, overrides: SyncedPodcast["overrides"] = {}, subscribed = true): SyncedPodcast {
+  return {
+    id,
+    title: `Show ${id}`,
+    author: "Host",
+    isSubscribed: subscribed,
+    overrides,
+    createdAt: "2026-01-01T00:00:00Z",
+  };
+}
+
+function episode(id: string, podcastId: string, publishedAt: string, sizeBytes = 50 * MB): SyncedEpisode {
+  return {
+    id,
+    podcastId,
+    title: `Ep ${id}`,
+    summary: "",
+    publishedAt,
+    durationSeconds: 1800,
+    audioUrl: `https://cdn.example.com/${id}.mp3`,
+    audioSizeBytes: sizeBytes,
+  };
+}
+
+function readyMirror(id: string, sizeBytes = 50 * MB): EpisodeMirrorRecord {
+  return {
+    id,
+    status: "ready",
+    audioSizeBytes: sizeBytes,
+    audioHash: `hash-${id}`,
+    durationSeconds: 1800,
+    integratedLufs: -16,
+    skipSegments: [],
+    hasTranscript: true,
+    processedWith: "grok/grok-4.7/medium",
+    processedAt: "2026-12-01T00:00:00Z",
+    error: null,
+    updatedAt: "2026-12-01T00:00:00Z",
+  };
+}
+
+function state(id: string, patch: Partial<SyncedMediaState>): SyncedMediaState {
+  return {
+    id,
+    mediaKind: "episode",
+    positionSeconds: 0,
+    isFinished: false,
+    finishedAt: null,
+    lastHeardAt: null,
+    isArchived: false,
+    isManuallyAdded: false,
+    overrides: {},
+    updatedAt: "2026-12-01T00:00:00Z",
+    ...patch,
+  };
+}
+
+describe("planHostArchive", () => {
+  test("evicts oldest finished episodes before unplayed ones when over the external drive cap", () => {
+    const show = podcast("show-1");
+    const epOldFinished = episode("ep-old", "show-1", "2026-11-01T00:00:00Z", 60 * MB);
+    const epNewFinished = episode("ep-new", "show-1", "2026-11-20T00:00:00Z", 60 * MB);
+    const epUnplayed = episode("ep-unplayed", "show-1", "2026-12-01T00:00:00Z", 60 * MB);
+
+    const plan = planHostArchive({
+      podcasts: [show],
+      episodes: [epOldFinished, epNewFinished, epUnplayed],
+      states: new Map([
+        ["ep-old", state("ep-old", { isFinished: true, finishedAt: "2026-11-02T00:00:00Z" })],
+        ["ep-new", state("ep-new", { isFinished: true, finishedAt: "2026-11-21T00:00:00Z" })],
+      ]),
+      queueItemIds: [],
+      mirrors: new Map([
+        ["ep-old", readyMirror("ep-old", 60 * MB)],
+        ["ep-new", readyMirror("ep-new", 60 * MB)],
+        ["ep-unplayed", readyMirror("ep-unplayed", 60 * MB)],
+      ]),
+      failedRetries: new Map(),
+      requestedIds: new Set(),
+      podcastSettings: DEFAULT_PODCAST_SETTINGS,
+      hostSettings: { ...DEFAULT_HOST_SETTINGS, storageCapBytes: 120 * MB, freeSpaceFloorBytes: 0 },
+      archiveUsedBytes: 180 * MB,
+      driveFreeBytes: 500 * MB,
+      now: NOW,
+    });
+
+    expect(plan.toEvict).toEqual(["ep-old"]);
+    expect(plan.toProcess).toEqual([]);
+  });
+
+  test("never evicts queued or in-progress episodes to make room for new downloads", () => {
+    const show = podcast("show-1");
+    const epQueued = episode("ep-queued", "show-1", "2026-11-01T00:00:00Z", 80 * MB);
+    const epInProgress = episode("ep-progress", "show-1", "2026-11-02T00:00:00Z", 80 * MB);
+    const epBrandNew = episode("ep-fresh", "show-1", "2026-12-04T00:00:00Z", 80 * MB);
+
+    const plan = planHostArchive({
+      podcasts: [show],
+      episodes: [epQueued, epInProgress, epBrandNew],
+      states: new Map([
+        ["ep-progress", state("ep-progress", { positionSeconds: 120, lastHeardAt: "2026-12-03T00:00:00Z" })],
+      ]),
+      queueItemIds: ["ep-queued"],
+      mirrors: new Map([
+        ["ep-queued", readyMirror("ep-queued", 80 * MB)],
+        ["ep-progress", readyMirror("ep-progress", 80 * MB)],
+      ]),
+      failedRetries: new Map(),
+      requestedIds: new Set(),
+      podcastSettings: DEFAULT_PODCAST_SETTINGS,
+      hostSettings: { ...DEFAULT_HOST_SETTINGS, storageCapBytes: 160 * MB, freeSpaceFloorBytes: 0 },
+      archiveUsedBytes: 160 * MB,
+      driveFreeBytes: 500 * MB,
+      now: NOW,
+    });
+
+    expect(plan.toEvict).toEqual([]);
+    expect(plan.toProcess).toEqual([]);
+  });
+
+  test("honors the free-space floor even when the drive cap is unlimited", () => {
+    const show = podcast("show-1");
+    const epNew = episode("ep-fresh", "show-1", "2026-12-04T00:00:00Z", 100 * MB);
+
+    const plan = planHostArchive({
+      podcasts: [show],
+      episodes: [epNew],
+      states: new Map(),
+      queueItemIds: [],
+      mirrors: new Map(),
+      failedRetries: new Map(),
+      requestedIds: new Set(),
+      podcastSettings: DEFAULT_PODCAST_SETTINGS,
+      hostSettings: { ...DEFAULT_HOST_SETTINGS, storageCapBytes: null, freeSpaceFloorBytes: 500 * MB },
+      archiveUsedBytes: 0,
+      driveFreeBytes: 450 * MB,
+      now: NOW,
+    });
+
+    expect(plan.toProcess).toEqual([]);
+  });
+});

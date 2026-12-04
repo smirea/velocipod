@@ -128,6 +128,7 @@ function ensureDefaultRows(db: ReturnType<typeof openDb>) {
         playback: {},
         storage: {},
         podcasts: {},
+        host: {},
         stats: {},
         updatedAt: now,
       }),

@@ -85,7 +85,7 @@ async function exec(cmd: string[], opts: { cwd?: string; log?: string } = {}) {
   if (code !== 0) throw new Error(`\`${cmd.join(" ")}\` exited ${code}${opts.log ? ` (see ${opts.log}.err)` : ""}`);
 }
 
-async function ensureCli() {
+export async function ensureCli() {
   if (existsSync(CLI)) return;
   if (!Bun.which("swift")) throw new Error("swift is required to build FluidAudio (install Xcode)");
   console.log(`Building FluidAudio ${FLUIDAUDIO_TAG} into ${FLUIDAUDIO_DIR} (one time, ~2 min)…`);
@@ -97,17 +97,31 @@ async function ensureCli() {
   if (!existsSync(CLI)) throw new Error(`swift build finished without ${CLI}`);
 }
 
-/** The CLI logs a failure and still exits 0, so a missing output file is the failure signal. */
-async function transcribe(source: BookSource): Promise<TranscriptFile> {
-  const raw = join(CACHE_DIR, `${source.meta.id}.words.json`);
-  const log = join(CACHE_DIR, `${source.meta.id}.log`);
+/** Runs FluidAudio on any local audio file and returns both word-level timings and sentence segments. */
+export async function transcribeAudioFile(
+  audioPath: string,
+  workDir: string,
+  id: string,
+): Promise<{ transcript: TranscriptFile; words: TranscriptWord[] }> {
+  mkdirSync(workDir, { recursive: true });
+  const raw = join(workDir, `${id}.words.json`);
+  const log = join(workDir, `${id}.log`);
   rmSync(raw, { force: true });
-  await exec([CLI, "transcribe", source.audioPath, "--model-version", MODEL_VERSION, "--output-json", raw], { log });
+  await exec([CLI, "transcribe", audioPath, "--model-version", MODEL_VERSION, "--output-json", raw], { log });
   if (!existsSync(raw)) throw new Error(`FluidAudio wrote no transcript (see ${log}.err)`);
   const { wordTimings } = JSON.parse(readFileSync(raw, "utf8")) as { wordTimings: TranscriptWord[] };
   for (const path of [raw, log, `${log}.err`]) rmSync(path, { force: true });
   if (!wordTimings.length) throw new Error("FluidAudio returned no words");
-  return { version: 1, engine: ENGINE, segments: segmentWords(wordTimings) };
+  return {
+    transcript: { version: 1, engine: ENGINE, segments: segmentWords(wordTimings) },
+    words: wordTimings,
+  };
+}
+
+/** The CLI logs a failure and still exits 0, so a missing output file is the failure signal. */
+async function transcribe(source: BookSource): Promise<TranscriptFile> {
+  const { transcript } = await transcribeAudioFile(source.audioPath, CACHE_DIR, source.meta.id);
+  return transcript;
 }
 
 // MARK: - Run
