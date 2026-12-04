@@ -5,8 +5,8 @@ import Testing
 private let epoch = Date(timeIntervalSince1970: 1_800_000_000)
 private func minute(_ n: Double) -> Date { epoch.addingTimeInterval(n * 60) }
 
-private func state(_ id: String, heard: Double?, finished: Bool = false) -> MediaState {
-    MediaState(id: id, mediaKind: .episode, isFinished: finished, lastHeardAt: heard.map(minute))
+private func state(_ id: String, heard: Double?, finished: Bool = false, archived: Bool = false) -> MediaState {
+    MediaState(id: id, mediaKind: .episode, isFinished: finished, lastHeardAt: heard.map(minute), isArchived: archived)
 }
 
 private func cursor(_ id: String, at n: Double) -> LocalPlaybackPosition {
@@ -15,12 +15,13 @@ private func cursor(_ id: String, at n: Double) -> LocalPlaybackPosition {
 
 @Suite("Playback resume")
 struct PlaybackResumeTests {
-    @Test("A relaunch restores the unfinished item heard most recently, by the newer of the local cursor and the synced lastHeardAt")
+    @Test("A relaunch restores the unfinished, unremoved item heard most recently, by the newer of the local cursor and the synced lastHeardAt")
     func restoresMostRecentUnfinished() {
         let states = [
             state("synced-only", heard: 30),
             state("local-newer", heard: 10),
             state("just-finished", heard: 50, finished: true),
+            state("removed", heard: 70, archived: true),
         ]
         let cursors = [cursor("local-newer", at: 40), cursor("just-finished", at: 60)]
 

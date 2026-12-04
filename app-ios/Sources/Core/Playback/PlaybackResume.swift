@@ -6,9 +6,9 @@ struct ResumeCandidate: Equatable, Sendable {
 }
 
 enum PlaybackResume {
-    /// The item a relaunch shows paused: the unfinished one heard most recently. The device-local cursor
-    /// (written every 5 s while playing) wins over the synced `lastHeardAt` (written on pause, backgrounding,
-    /// and every 60 s), and the synced value still restores the item after a reinstall.
+    /// The item a relaunch shows paused: the unfinished one heard most recently, unless it was removed from Listen.
+    /// The device-local cursor (written every 5 s while playing) wins over the synced `lastHeardAt` (written on pause,
+    /// backgrounding, and every 60 s), and the synced value still restores the item after a reinstall.
     static func lastPlayed(states: [MediaState], localPositions: [LocalPlaybackPosition]) -> ResumeCandidate? {
         let statesById = Dictionary(states.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var heardAt: [String: Date] = [:]
@@ -19,7 +19,7 @@ enum PlaybackResume {
             heardAt[position.mediaId] = max(heardAt[position.mediaId] ?? .distantPast, position.updatedAt)
         }
         return heardAt
-            .filter { statesById[$0.key]?.isFinished != true }
+            .filter { statesById[$0.key]?.isFinished != true && statesById[$0.key]?.isArchived != true }
             .max { ($0.value, $0.key) < ($1.value, $1.key) }
             .map { ResumeCandidate(mediaId: $0.key, heardAt: $0.value) }
     }

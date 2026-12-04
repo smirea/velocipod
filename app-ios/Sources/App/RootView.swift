@@ -68,7 +68,7 @@ struct RootView: View {
     }
 
     var body: some View {
-        let hasMiniPlayer = session.currentItem != nil || session.pendingPlayItem != nil
+        let hasMiniPlayer = session.currentItem != nil || session.pendingPlayItem != nil || session.finishedPrompt != nil
 
         TabView(selection: $selectedTab) {
             Tab("Listen", systemImage: "headphones", value: .listen) {

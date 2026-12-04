@@ -22,6 +22,8 @@ final class PlayerSession {
     @ObservationIgnored private var pendingPlayRequestedAt: Date?
     var pendingCellularPrompt: PlayableItem?
     var isNowPlayingPresented = false
+    /// Set when an item ends and nothing continues it: what to play now. Cleared by playing anything.
+    private(set) var finishedPrompt: FinishedPrompt?
 
     /// Temporary Undo Large Seek target (visible for 12s after a seek >30s).
     private(set) var undoSeekTargetSeconds: Double?
@@ -104,6 +106,7 @@ final class PlayerSession {
 
     func play(item: PlayableItem, startAt overrideSeconds: Double? = nil) {
         restoreTask?.cancel()
+        finishedPrompt = nil
         // Same item already loaded: seek if requested, else resume/toggle.
         if currentItem?.id == item.id {
             if let overrideSeconds {
@@ -190,6 +193,10 @@ final class PlayerSession {
             engine.seek(to: rewound, bypassSkipAtStart: false)
         }
         engine.play()
+    }
+
+    func dismissFinishedPrompt() {
+        finishedPrompt = nil
     }
 
     func stop() {
@@ -636,10 +643,12 @@ final class PlayerSession {
     }
 
     /// A finished item never stays loaded: the next playable Queue item replaces it, or the player unloads so the
-    /// mini player and Continue Listening drop it.
+    /// mini player and Listen drop it.
     private func endFinishedItem(_ id: String, continues: Bool) {
+        let finished = currentItem
         guard continues else {
             unload()
+            if let finished { offerNextSteps(after: finished) }
             return
         }
         Task {
@@ -647,6 +656,7 @@ final class PlayerSession {
             guard currentItem?.id == id else { return }
             guard let next else {
                 unload()
+                if let finished { offerNextSteps(after: finished) }
                 return
             }
             // A downloaded next item replaces the finished one in place, keeping the audio session active so
@@ -681,6 +691,32 @@ final class PlayerSession {
         }
     }
 
+    /// "When I'm done with something": offer the show's next episode and the reverse queue's top (Back to).
+    private func offerNextSteps(after finished: PlayableItem) {
+        let isOnline = downloads.isOnline
+        Task {
+            let picks = try? await store.read { db -> (next: String?, back: String?) in
+                let states = try MediaState.fetchAll(db)
+                let statesById = Dictionary(states.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                let locals = Dictionary(try LocalMedia.fetchAll(db).map { ($0.mediaId, $0) }, uniquingKeysWith: { a, _ in a })
+                let stack = ListenHome.unfinished(states: states, localPositions: try LocalPlaybackPosition.fetchAll(db))
+                let back = ListenHome.back(from: stack, after: finished.id, localMedia: locals, isOnline: isOnline)
+                var next: Episode?
+                if finished.mediaKind == .episode, let episode = try Episode.fetchOne(db, key: finished.id) {
+                    let show = try Episode.forPodcast(episode.podcastId).fetch(db)
+                    next = ListenHome.nextEpisode(after: episode, showEpisodes: show, states: statesById)
+                        .flatMap { PlaybackAvailability.canStart(locals[$0.id], isOnline: isOnline) ? $0 : nil }
+                }
+                return (next?.id, back?.id)
+            }
+            guard let picks else { return }
+            let next = if let id = picks.next { await buildPlayableItem(mediaId: id) } else { PlayableItem?.none }
+            let back = if let id = picks.back { await buildPlayableItem(mediaId: id) } else { PlayableItem?.none }
+            guard activeMediaId == nil, next != nil || back != nil else { return }
+            finishedPrompt = FinishedPrompt(finished: finished, next: next, back: back)
+        }
+    }
+
     func buildPlayableItem(mediaId: String) async -> PlayableItem? {
         try? await store.read { db in
             let settings = (try? AppSettings.current.fetch(db)) ?? AppSettings()
@@ -708,6 +744,7 @@ final class PlayerSession {
         store.updateMediaState(id: item.id, kind: item.mediaKind) { state in
             state.positionSeconds = pos
             state.lastHeardAt = .now
+            state.isArchived = false
             if isFinished {
                 state.isFinished = true
                 state.finishedAt = .now
@@ -851,4 +888,10 @@ final class PlayerSession {
     nonisolated private static func makeArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         MPMediaItemArtwork(boundsSize: image.size) { _ in image }
     }
+}
+
+struct FinishedPrompt: Equatable {
+    let finished: PlayableItem
+    let next: PlayableItem?
+    let back: PlayableItem?
 }

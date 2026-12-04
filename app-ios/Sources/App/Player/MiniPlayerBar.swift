@@ -20,6 +20,8 @@ struct MiniPlayerBar: View {
                         session.stop()
                     }
                 )
+            } else if let prompt = session.finishedPrompt {
+                FinishedMiniBar(prompt: prompt, session: session, isInline: placement == .inline)
             }
         }
         .feedback(self)
@@ -125,5 +127,54 @@ private struct DownloadingMiniBar: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
+    }
+}
+
+/// The mini player's slot after an item ends with nothing continuing it: Next Episode or Back to, from any tab.
+private struct FinishedMiniBar: View {
+    let prompt: FinishedPrompt
+    let session: PlayerSession
+    let isInline: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Label("Finished", systemImage: "checkmark.circle.fill")
+                    .font(AppFont.badge)
+                    .foregroundStyle(Theme.success)
+                if !isInline {
+                    Text(prompt.finished.title)
+                        .font(AppFont.rowTitle)
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 0)
+            HStack(spacing: 6) {
+                if let next = prompt.next {
+                    choice("Next", systemImage: "forward.end.fill", item: next, accessibility: "Next episode")
+                }
+                if let back = prompt.back {
+                    choice("Back", systemImage: "arrow.uturn.backward", item: back, accessibility: "Back to")
+                }
+            }
+            .labelStyle(.titleAndIcon)
+            .fixedSize()
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .padding(.vertical, isInline ? 4 : 6)
+        .feedback(self)
+    }
+
+    private func choice(_ title: String, systemImage: String, item: PlayableItem, accessibility: String) -> some View {
+        Button {
+            session.play(item: item)
+        } label: {
+            Label(title, systemImage: systemImage)
+        }
+        .chipButton()
+        .accessibilityLabel("\(accessibility) \(item.title)")
     }
 }
