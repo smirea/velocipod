@@ -76,11 +76,8 @@ struct ListenTabView<Artwork: View>: View {
                 }
 
                 if !fresh.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        sectionHeader("New Episodes")
-                        rows(fresh) { item in
-                            newEpisodeRow(item: item, publishedAt: publishedAt[item.id], local: localById[item.id])
-                        }
+                    rows(fresh) { item in
+                        newEpisodeRow(item: item, publishedAt: publishedAt[item.id], local: localById[item.id])
                     }
                 }
 
@@ -145,23 +142,8 @@ struct ListenTabView<Artwork: View>: View {
         } label: {
             VStack(alignment: .leading, spacing: 10) {
                 artwork(item, size)
-                    .overlay(alignment: .bottomTrailing) {
-                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 20, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 48, height: 48)
-                            .glassEffect(.regular.tint(tint.opacity(0.85)), in: .circle)
-                            .padding(10)
-                    }
                     .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Text(item.mediaKind == .audiobook ? "BOOK" : item.subtitle.uppercased())
-                            .font(AppFont.badge)
-                            .foregroundStyle(tint)
-                            .lineLimit(1)
-                        ListenDownloadBadge(local: local, progressSlot: downloadCenter.progressSlot(for: item.id))
-                    }
                     Text(item.title)
                         .font(.system(.title3, design: .rounded, weight: .bold))
                         .foregroundStyle(Theme.textPrimary)
@@ -173,7 +155,9 @@ struct ListenTabView<Artwork: View>: View {
                         storedPosition: storedPosition,
                         duration: duration,
                         speed: item.effectiveConfig.speed,
-                        tint: tint
+                        tint: tint,
+                        local: local,
+                        progressSlot: downloadCenter.progressSlot(for: item.id)
                     )
                 }
             }
@@ -321,7 +305,6 @@ struct ListenTabView<Artwork: View>: View {
                 session.play(item: item)
             } label: {
                 artwork(item, Self.rowArtworkSize)
-                    .overlay(alignment: .bottomTrailing) { PlayBadge(isPlaying: isPlaying) }
             }
             .buttonStyle(.plain)
             .disabled(!canPlay)
@@ -552,6 +535,8 @@ private struct LiveProgress: View {
     let duration: Double
     let speed: Double
     let tint: Color
+    let local: LocalMedia?
+    let progressSlot: DownloadProgressSlot
 
     var body: some View {
         let position = isActive ? session.snapshot.currentTimeSeconds : storedPosition
@@ -560,9 +545,12 @@ private struct LiveProgress: View {
         let progress = min(1, max(0, position / duration))
         VStack(alignment: .leading, spacing: 5) {
             ProgressCapsule(progress: progress, tint: tint)
-            Text(Formatters.remaining(max(0, duration - position), rate: speed))
-                .font(AppFont.rowDetail)
-                .foregroundStyle(Theme.textSecondary)
+            HStack(spacing: 6) {
+                Text(Formatters.remaining(max(0, duration - position), rate: speed))
+                ListenDownloadBadge(local: local, progressSlot: progressSlot)
+            }
+            .font(AppFont.rowDetail)
+            .foregroundStyle(Theme.textSecondary)
         }
     }
 }

@@ -1,0 +1,10 @@
+{
+	"title": "Remove play badges from artwork and simplify Listen cards and headers",
+	"description": "Artwork across Listen, Podcasts, and playlists no longer overlays play buttons; Listen drops the New Episodes header and book/podcast labels on Resume cards.",
+	"tasks": [
+		{
+			"id": "701399e8-c0db-4f9f-9bb9-7cecf7f441fc",
+			"title": "3 Listen Feedback: remove play buttons, delete header, simplify button labels"
+		}
+	]
+}
