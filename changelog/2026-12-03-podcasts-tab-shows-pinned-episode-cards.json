@@ -1,0 +1,4 @@
+{
+	"title": "Podcasts tab shows pinned episode cards, recent-window counts, and read badges",
+	"description": "Pinned shows preview up to three unfinished episodes from your New Episodes Window (default 3 months). Opening a show clears its badge highlight; older episodes sit below a separator."
+}

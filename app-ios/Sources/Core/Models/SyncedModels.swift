@@ -175,6 +175,7 @@ struct Podcast: Stamped {
     var artworkUrl: String?
     var isSubscribed: Bool
     var isPinned: Bool
+    var lastViewedAt: Date?
     var overrides: PodcastOverrides
     var createdAt: Date
     var updatedAt: Date
@@ -188,6 +189,7 @@ struct Podcast: Stamped {
         artworkUrl: String? = nil,
         isSubscribed: Bool = true,
         isPinned: Bool = false,
+        lastViewedAt: Date? = nil,
         overrides: PodcastOverrides = PodcastOverrides(),
         createdAt: Date = .now,
         updatedAt: Date = .now
@@ -200,6 +202,7 @@ struct Podcast: Stamped {
         self.artworkUrl = artworkUrl
         self.isSubscribed = isSubscribed
         self.isPinned = isPinned
+        self.lastViewedAt = lastViewedAt
         self.overrides = overrides
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -214,6 +217,7 @@ struct Podcast: Stamped {
         artworkUrl = row["artwork_url"]
         isSubscribed = row.flag("is_subscribed")
         isPinned = row.flag("is_pinned")
+        lastViewedAt = try row.instant("last_viewed_at", optional: true)
         overrides = row.json("overrides", over: PodcastOverrides())
         createdAt = try row.instant("created_at")
         updatedAt = try row.instant("updated_at")
@@ -228,6 +232,7 @@ struct Podcast: Stamped {
         container["artwork_url"] = artworkUrl
         container["is_subscribed"] = isSubscribed ? 1 : 0
         container["is_pinned"] = isPinned ? 1 : 0
+        container["last_viewed_at"] = lastViewedAt.map(Instant.text)
         container["overrides"] = try RowJSON.text(overrides)
         container["created_at"] = Instant.text(createdAt)
         container["updated_at"] = Instant.text(updatedAt)
@@ -638,6 +643,7 @@ struct PodcastGlobalSettings: Codable, Hashable, Sendable {
     var autoDownloadNewEpisodes: Bool = true
     var defaultKeepLimit: EpisodeKeepLimit = .three
     var defaultAutoDelete: AutoDeletePolicy = .after24Hours
+    var recentEpisodeWindow: RecentEpisodeWindow = .threeMonths
 }
 
 struct ListeningStats: Codable, Hashable, Sendable {

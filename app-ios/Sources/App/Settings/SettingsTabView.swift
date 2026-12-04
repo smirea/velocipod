@@ -119,12 +119,21 @@ struct SettingsTabView<StorageDestination: View>: View {
                 .tint(Theme.accent)
             }
 
-            Section("Podcasts Global Rules") {
+            Section {
                 Toggle("Auto-Download New Episodes", isOn: Binding(
                     get: { settings.podcasts.autoDownloadNewEpisodes },
                     set: { value in store.updateSettings { $0.podcasts.autoDownloadNewEpisodes = value } }
                 ))
                 .tint(Theme.accent)
+
+                Picker("New Episodes Window", selection: Binding(
+                    get: { settings.podcasts.recentEpisodeWindow },
+                    set: { value in store.updateSettings { $0.podcasts.recentEpisodeWindow = value } }
+                )) {
+                    ForEach(RecentEpisodeWindow.allCases, id: \.self) { window in
+                        Text(window.label).tag(window)
+                    }
+                }
 
                 Picker("Keep Latest Episodes", selection: Binding(
                     get: { settings.podcasts.defaultKeepLimit },
@@ -143,6 +152,10 @@ struct SettingsTabView<StorageDestination: View>: View {
                         Text(policy.label).tag(policy)
                     }
                 }
+            } header: {
+                Text("Podcasts Global Rules")
+            } footer: {
+                Text("Unfinished episodes within the New Episodes Window count toward each show's badge on the Podcasts tab; older episodes appear below a separator on the show page.")
             }
 
             Section("Storage & Downloads") {

@@ -4,7 +4,7 @@ import SyncEngine
 let syncSchema = SyncSchema(
     tables: [
         SyncTable(name: "audiobooks", columns: ["title", "subtitle", "authors", "narrators", "series", "genres", "description", "publisher", "published_year", "asin", "isbn", "duration_seconds", "audio_key", "audio_size_bytes", "audio_hash", "sample_rate_hz", "integrated_lufs", "cover_key", "pdf_key", "transcript_key", "chapters", "created_at", "updated_at"]),
-        SyncTable(name: "podcasts", columns: ["feed_url", "title", "author", "description", "artwork_url", "is_subscribed", "is_pinned", "overrides", "created_at", "updated_at"]),
+        SyncTable(name: "podcasts", columns: ["feed_url", "title", "author", "description", "artwork_url", "is_subscribed", "is_pinned", "last_viewed_at", "overrides", "created_at", "updated_at"]),
         SyncTable(name: "episodes", columns: ["podcast_id", "guid", "title", "summary", "published_at", "duration_seconds", "audio_url", "audio_size_bytes", "artwork_url", "chapters_url", "transcript_url", "created_at"]),
         SyncTable(name: "media_state", columns: ["media_kind", "position_seconds", "is_finished", "finished_at", "last_heard_at", "time_listened_seconds", "rating", "is_favorite", "is_archived", "is_manually_added", "overrides", "updated_at"]),
         SyncTable(name: "playlists", columns: ["name", "kind", "color", "icon", "sort_order", "position", "rules", "item_ids", "created_at", "updated_at"]),
@@ -36,7 +36,7 @@ let syncSchema = SyncSchema(
         "ALTER TABLE audiobooks ADD COLUMN chapters TEXT NOT NULL DEFAULT '[]'",
         "ALTER TABLE audiobooks ADD COLUMN created_at TEXT NOT NULL",
         "ALTER TABLE audiobooks ADD COLUMN updated_at TEXT NOT NULL",
-        "CREATE TABLE IF NOT EXISTS podcasts (id TEXT PRIMARY KEY, feed_url TEXT NOT NULL, title TEXT NOT NULL, author TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', artwork_url TEXT, is_subscribed INTEGER NOT NULL DEFAULT 1, is_pinned INTEGER NOT NULL DEFAULT 0, overrides TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS podcasts (id TEXT PRIMARY KEY, feed_url TEXT NOT NULL, title TEXT NOT NULL, author TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', artwork_url TEXT, is_subscribed INTEGER NOT NULL DEFAULT 1, is_pinned INTEGER NOT NULL DEFAULT 0, last_viewed_at TEXT, overrides TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
         "ALTER TABLE podcasts ADD COLUMN feed_url TEXT NOT NULL",
         "ALTER TABLE podcasts ADD COLUMN title TEXT NOT NULL",
         "ALTER TABLE podcasts ADD COLUMN author TEXT NOT NULL DEFAULT ''",
@@ -44,6 +44,7 @@ let syncSchema = SyncSchema(
         "ALTER TABLE podcasts ADD COLUMN artwork_url TEXT",
         "ALTER TABLE podcasts ADD COLUMN is_subscribed INTEGER NOT NULL DEFAULT 1",
         "ALTER TABLE podcasts ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE podcasts ADD COLUMN last_viewed_at TEXT",
         "ALTER TABLE podcasts ADD COLUMN overrides TEXT NOT NULL DEFAULT '{}'",
         "ALTER TABLE podcasts ADD COLUMN created_at TEXT NOT NULL",
         "ALTER TABLE podcasts ADD COLUMN updated_at TEXT NOT NULL",
@@ -135,6 +136,7 @@ let syncSchema = SyncSchema(
         "CREATE TRIGGER IF NOT EXISTS _ob_u_podcasts_artwork_url AFTER UPDATE OF artwork_url ON podcasts\n  WHEN coalesce((SELECT value FROM _meta WHERE key = 'applying'), 0) = 0 AND OLD.artwork_url IS NOT NEW.artwork_url\n  BEGIN INSERT INTO _outbox (\"table\", id, op, col) VALUES ('podcasts', NEW.id, 'update', 'artwork_url'); END",
         "CREATE TRIGGER IF NOT EXISTS _ob_u_podcasts_is_subscribed AFTER UPDATE OF is_subscribed ON podcasts\n  WHEN coalesce((SELECT value FROM _meta WHERE key = 'applying'), 0) = 0 AND OLD.is_subscribed IS NOT NEW.is_subscribed\n  BEGIN INSERT INTO _outbox (\"table\", id, op, col) VALUES ('podcasts', NEW.id, 'update', 'is_subscribed'); END",
         "CREATE TRIGGER IF NOT EXISTS _ob_u_podcasts_is_pinned AFTER UPDATE OF is_pinned ON podcasts\n  WHEN coalesce((SELECT value FROM _meta WHERE key = 'applying'), 0) = 0 AND OLD.is_pinned IS NOT NEW.is_pinned\n  BEGIN INSERT INTO _outbox (\"table\", id, op, col) VALUES ('podcasts', NEW.id, 'update', 'is_pinned'); END",
+        "CREATE TRIGGER IF NOT EXISTS _ob_u_podcasts_last_viewed_at AFTER UPDATE OF last_viewed_at ON podcasts\n  WHEN coalesce((SELECT value FROM _meta WHERE key = 'applying'), 0) = 0 AND OLD.last_viewed_at IS NOT NEW.last_viewed_at\n  BEGIN INSERT INTO _outbox (\"table\", id, op, col) VALUES ('podcasts', NEW.id, 'update', 'last_viewed_at'); END",
         "CREATE TRIGGER IF NOT EXISTS _ob_u_podcasts_overrides AFTER UPDATE OF overrides ON podcasts\n  WHEN coalesce((SELECT value FROM _meta WHERE key = 'applying'), 0) = 0 AND OLD.overrides IS NOT NEW.overrides\n  BEGIN INSERT INTO _outbox (\"table\", id, op, col) VALUES ('podcasts', NEW.id, 'update', 'overrides'); END",
         "CREATE TRIGGER IF NOT EXISTS _ob_u_podcasts_created_at AFTER UPDATE OF created_at ON podcasts\n  WHEN coalesce((SELECT value FROM _meta WHERE key = 'applying'), 0) = 0 AND OLD.created_at IS NOT NEW.created_at\n  BEGIN INSERT INTO _outbox (\"table\", id, op, col) VALUES ('podcasts', NEW.id, 'update', 'created_at'); END",
         "CREATE TRIGGER IF NOT EXISTS _ob_u_podcasts_updated_at AFTER UPDATE OF updated_at ON podcasts\n  WHEN coalesce((SELECT value FROM _meta WHERE key = 'applying'), 0) = 0 AND OLD.updated_at IS NOT NEW.updated_at\n  BEGIN INSERT INTO _outbox (\"table\", id, op, col) VALUES ('podcasts', NEW.id, 'update', 'updated_at'); END",

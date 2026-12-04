@@ -67,6 +67,49 @@ enum EpisodeKeepLimit: Int, Codable, Hashable, Sendable, CaseIterable {
     }
 }
 
+enum RecentEpisodeWindow: String, Codable, Hashable, Sendable, CaseIterable {
+    case oneWeek
+    case twoWeeks
+    case oneMonth
+    case threeMonths
+    case sixMonths
+    case oneYear
+
+    var label: String {
+        switch self {
+        case .oneWeek: "Past Week"
+        case .twoWeeks: "Past 2 Weeks"
+        case .oneMonth: "Past Month"
+        case .threeMonths: "Past 3 Months"
+        case .sixMonths: "Past 6 Months"
+        case .oneYear: "Past Year"
+        }
+    }
+
+    var olderLabel: String {
+        switch self {
+        case .oneWeek: "Older than 1 week"
+        case .twoWeeks: "Older than 2 weeks"
+        case .oneMonth: "Older than 1 month"
+        case .threeMonths: "Older than 3 months"
+        case .sixMonths: "Older than 6 months"
+        case .oneYear: "Older than 1 year"
+        }
+    }
+
+    func cutoff(from now: Date, calendar: Calendar = .current) -> Date {
+        let offset: DateComponents = switch self {
+        case .oneWeek: DateComponents(day: -7)
+        case .twoWeeks: DateComponents(day: -14)
+        case .oneMonth: DateComponents(month: -1)
+        case .threeMonths: DateComponents(month: -3)
+        case .sixMonths: DateComponents(month: -6)
+        case .oneYear: DateComponents(year: -1)
+        }
+        return calendar.date(byAdding: offset, to: now) ?? now
+    }
+}
+
 enum PodcastSortOrder: String, Codable, Hashable, Sendable, CaseIterable {
     case newestFirst
     case oldestFirst

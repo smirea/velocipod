@@ -9,12 +9,19 @@ enum EpisodeFilter: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-/// One show: header, Unplayed / All / Archive switcher, and its episodes in the show's sort order.
-/// Archive reads the feed's back catalog from the server; picking an item stores it as an episode.
+private struct ViewedMarkKey: Hashable {
+    let podcastId: String?
+    let lastViewedAt: Date?
+    let latestPublishedAt: Date?
+}
+
+/// One show: header, Unplayed / All / Archive switcher, and its episodes split at the configured recent window.
+/// Opening the screen records `podcasts.last_viewed_at` so the Podcasts tab's badge drops its unread highlight.
 struct PodcastDetailView: View {
     let podcastId: String
     let actions: PodcastPlaybackActions
 
+    @Environment(LocalStore.self) private var store
     @Observe private var podcast: Podcast?
     @Observe private var episodes: [Episode]
     @Observe(MediaState.all, async: true) private var states
@@ -39,11 +46,27 @@ struct PodcastDetailView: View {
     var body: some View {
         let stateById = Dictionary(states.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let localById = Dictionary(localMedia.map { ($0.mediaId, $0) }, uniquingKeysWith: { a, _ in a })
+        let window = settings.podcasts.recentEpisodeWindow
+        let sortOrder = podcast?.overrides.sortOrder ?? .newestFirst
+        let now = Date.now
+        let unplayedParts = PodcastsHome.partition(
+            episodes.filter { !isPlayed($0.id, stateById) },
+            publishedAt: \.publishedAt,
+            id: \.id,
+            window: window,
+            sortOrder: sortOrder,
+            now: now
+        )
+        let viewedKey = ViewedMarkKey(
+            podcastId: podcast?.id,
+            lastViewedAt: podcast?.lastViewedAt,
+            latestPublishedAt: episodes.map(\.publishedAt).max()
+        )
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if let podcast {
-                    header(podcast, unplayed: episodes.count { !isPlayed($0.id, stateById) })
+                    header(podcast, recentUnplayed: unplayedParts.recent.count, olderUnplayed: unplayedParts.older.count)
                 }
                 Picker("Episodes", selection: $filter) {
                     ForEach(EpisodeFilter.allCases) { Text($0.rawValue).tag($0) }
@@ -53,10 +76,20 @@ struct PodcastDetailView: View {
                 .padding(.vertical, 12)
 
                 switch filter {
-                case .unplayed, .all:
-                    storedEpisodes(stateById: stateById, localById: localById)
+                case .unplayed:
+                    storedEpisodes(parts: unplayedParts, window: window, stateById: stateById, localById: localById)
+                case .all:
+                    let allParts = PodcastsHome.partition(
+                        episodes,
+                        publishedAt: \.publishedAt,
+                        id: \.id,
+                        window: window,
+                        sortOrder: sortOrder,
+                        now: now
+                    )
+                    storedEpisodes(parts: allParts, window: window, stateById: stateById, localById: localById)
                 case .archive:
-                    archiveEpisodes(stateById: stateById, localById: localById)
+                    archiveEpisodes(window: window, sortOrder: sortOrder, now: now, stateById: stateById, localById: localById)
                 }
             }
             .padding(.bottom, 32)
@@ -80,21 +113,30 @@ struct PodcastDetailView: View {
         .task(id: filter) {
             if filter == .archive, archive == nil { await loadArchive() }
         }
+        .task(id: viewedKey) {
+            markViewedIfNeeded()
+        }
         .feedback(self)
     }
 
     private func isPlayed(_ id: String, _ states: [String: MediaState]) -> Bool {
-        states[id]?.isFinished == true || states[id]?.isArchived == true
+        !PodcastsHome.isUnfinished(id, states: states)
     }
 
-    private func sorted(_ list: [Episode]) -> [Episode] {
-        podcast?.overrides.sortOrder == .oldestFirst ? list.reversed() : list
+    private func markViewedIfNeeded() {
+        guard let podcast else { return }
+        guard let target = PodcastsHome.viewedTimestamp(for: podcast, episodes: episodes, now: .now) else { return }
+        store.edit(Podcast.self, id: podcast.id) { $0.lastViewedAt = target }
     }
 
     @ViewBuilder
-    private func storedEpisodes(stateById: [String: MediaState], localById: [String: LocalMedia]) -> some View {
-        let shown = sorted(filter == .unplayed ? episodes.filter { !isPlayed($0.id, stateById) } : episodes)
-        if shown.isEmpty {
+    private func storedEpisodes(
+        parts: PodcastsHome.Partition<Episode>,
+        window: RecentEpisodeWindow,
+        stateById: [String: MediaState],
+        localById: [String: LocalMedia]
+    ) -> some View {
+        if parts.recent.isEmpty && parts.older.isEmpty {
             ContentUnavailableView(
                 filter == .unplayed ? "All Caught Up" : "No Episodes",
                 systemImage: filter == .unplayed ? "checkmark.circle" : "tray",
@@ -102,24 +144,53 @@ struct PodcastDetailView: View {
             )
             .padding(.top, 40)
         } else {
-            ForEach(shown) { episode in
-                episodeRow(episode, stateById: stateById, localById: localById)
+            ForEach(parts.recent) { episode in
+                episodeRow(
+                    episode,
+                    stateById: stateById,
+                    localById: localById,
+                    showDivider: episode.id != parts.recent.last?.id
+                )
+            }
+            if !parts.older.isEmpty {
+                OlderEpisodesSeparator(label: window.olderLabel)
+                ForEach(parts.older) { episode in
+                    episodeRow(
+                        episode,
+                        stateById: stateById,
+                        localById: localById,
+                        showDivider: episode.id != parts.older.last?.id
+                    )
+                }
             }
         }
     }
 
     @ViewBuilder
-    private func archiveEpisodes(stateById: [String: MediaState], localById: [String: LocalMedia]) -> some View {
+    private func archiveEpisodes(
+        window: RecentEpisodeWindow,
+        sortOrder: PodcastSortOrder,
+        now: Date,
+        stateById: [String: MediaState],
+        localById: [String: LocalMedia]
+    ) -> some View {
         if let archive {
             let storedById = Dictionary(episodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            let items: [ArchiveEpisode] = podcast?.overrides.sortOrder == .oldestFirst ? Array(archive.reversed()) : archive
-            ForEach(items) { entry in
-                if let stored = storedById[entry.id] {
-                    episodeRow(stored, stateById: stateById, localById: localById)
-                } else {
-                    episodeRow(entry.episode(podcastId: podcastId), stateById: stateById, localById: localById) {
-                        await materialize(entry)
-                    }
+            let parts = PodcastsHome.partition(
+                archive,
+                publishedAt: { $0.publishedAt.flatMap(Instant.parse) },
+                id: \.id,
+                window: window,
+                sortOrder: sortOrder,
+                now: now
+            )
+            ForEach(parts.recent) { entry in
+                archiveRow(entry, storedById: storedById, stateById: stateById, localById: localById, showDivider: entry.id != parts.recent.last?.id)
+            }
+            if !parts.older.isEmpty {
+                OlderEpisodesSeparator(label: window.olderLabel)
+                ForEach(parts.older) { entry in
+                    archiveRow(entry, storedById: storedById, stateById: stateById, localById: localById, showDivider: entry.id != parts.older.last?.id)
                 }
             }
         } else if let archiveError {
@@ -138,10 +209,28 @@ struct PodcastDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private func archiveRow(
+        _ entry: ArchiveEpisode,
+        storedById: [String: Episode],
+        stateById: [String: MediaState],
+        localById: [String: LocalMedia],
+        showDivider: Bool
+    ) -> some View {
+        if let stored = storedById[entry.id] {
+            episodeRow(stored, stateById: stateById, localById: localById, showDivider: showDivider)
+        } else {
+            episodeRow(entry.episode(podcastId: podcastId), stateById: stateById, localById: localById, showDivider: showDivider) {
+                await materialize(entry)
+            }
+        }
+    }
+
     private func episodeRow(
         _ episode: Episode,
         stateById: [String: MediaState],
         localById: [String: LocalMedia],
+        showDivider: Bool = true,
         prepare: (@MainActor () async -> Void)? = nil
     ) -> some View {
         let state = stateById[episode.id]
@@ -155,14 +244,23 @@ struct PodcastDetailView: View {
                         Task { await prepare() }
                     }
                 } ?? openMedia)
-            Divider().padding(.leading, Theme.margin + 64)
+            if showDivider {
+                Divider().padding(.leading, Theme.margin + 64)
+            }
         }
     }
 
-    private func header(_ podcast: Podcast, unplayed: Int) -> some View {
+    private func header(_ podcast: Podcast, recentUnplayed: Int, olderUnplayed: Int) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 14) {
-                PodcastArtwork(url: podcast.artworkUrl.flatMap(URL.init(string:)), size: 112)
+                CoverArtworkView(
+                    podcastArtworkUrl: podcast.artworkUrl,
+                    downloadCenter: actions.downloadCenter,
+                    cornerRadius: Theme.smallCornerRadius,
+                    targetPixels: 336
+                )
+                .frame(width: 112, height: 112)
+
                 VStack(alignment: .leading, spacing: 6) {
                     Text(podcast.title)
                         .font(AppFont.sectionTitle)
@@ -174,9 +272,9 @@ struct PodcastDetailView: View {
                             .foregroundStyle(Theme.textSecondary)
                             .lineLimit(2)
                     }
-                    Text(unplayed == 0 ? "All played" : "\(unplayed) unplayed")
+                    Text(unplayedSummary(recent: recentUnplayed, older: olderUnplayed))
                         .font(AppFont.chip)
-                        .foregroundStyle(Theme.podcastAccent)
+                        .foregroundStyle(recentUnplayed > 0 ? Theme.podcastAccent : Theme.textSecondary)
                 }
             }
             .accessibilityElement(children: .combine)
@@ -195,6 +293,15 @@ struct PodcastDetailView: View {
         .feedback("Header", data: podcast.title)
     }
 
+    private func unplayedSummary(recent: Int, older: Int) -> String {
+        switch (recent, older) {
+        case (0, 0): "All played"
+        case (let r, 0): "\(r) unplayed"
+        case (0, let o): "No recent · \(o) older"
+        case (let r, let o): "\(r) recent · \(o) older"
+        }
+    }
+
     private func loadArchive() async {
         archiveError = nil
         do {
@@ -210,5 +317,34 @@ struct PodcastDetailView: View {
         } catch {
             archiveError = error.localizedDescription
         }
+    }
+}
+
+private struct OlderEpisodesSeparator: View {
+    let label: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            rule
+            Text(label)
+                .font(AppFont.chip)
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize()
+            rule
+        }
+        .padding(.horizontal, Theme.margin)
+        .padding(.top, 20)
+        .padding(.bottom, 10)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        .feedback("OlderEpisodesSeparator", data: label)
+    }
+
+    private var rule: some View {
+        Rectangle()
+            .fill(Theme.textTertiary.opacity(0.45))
+            .frame(height: 1)
+            .frame(maxWidth: .infinity)
+            .accessibilityHidden(true)
     }
 }

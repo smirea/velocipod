@@ -49,4 +49,65 @@ struct LocalStoreTests {
         #expect(fetchedLocal?.isPinned == true)
         #expect(playlists.contains(where: { $0.id == Playlist.queueID }))
     }
+
+    @MainActor
+    @Test("Upgrading a database created before podcasts.last_viewed_at adds the column and defaults missing settings keys")
+    func upgradeFromPreLastViewedAtSchema() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "velocipod-upgrade-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dbURL = dir.appending(path: "upgrade.sqlite")
+
+        let legacy = try LocalDatabase(at: dbURL)
+        try await legacy.pool.write { db in
+            try db.execute(sql: """
+                CREATE TABLE podcasts (
+                    id TEXT PRIMARY KEY,
+                    feed_url TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    author TEXT NOT NULL DEFAULT '',
+                    description TEXT NOT NULL DEFAULT '',
+                    artwork_url TEXT,
+                    is_subscribed INTEGER NOT NULL DEFAULT 1,
+                    is_pinned INTEGER NOT NULL DEFAULT 0,
+                    overrides TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+            try db.execute(sql: """
+                CREATE TABLE settings (
+                    id TEXT PRIMARY KEY,
+                    playback TEXT NOT NULL DEFAULT '{}',
+                    storage TEXT NOT NULL DEFAULT '{}',
+                    podcasts TEXT NOT NULL DEFAULT '{}',
+                    stats TEXT NOT NULL DEFAULT '{}',
+                    updated_at TEXT NOT NULL DEFAULT ''
+                )
+            """)
+            try db.execute(
+                sql: "INSERT INTO podcasts (id, feed_url, title, is_subscribed, is_pinned, created_at, updated_at) VALUES (?, ?, ?, 1, 1, ?, ?)",
+                arguments: ["pod-1", "https://example.com/feed.xml", "Existing Show", "2026-11-01T00:00:00.000Z", "2026-11-01T00:00:00.000Z"]
+            )
+            try db.execute(
+                sql: "INSERT INTO settings (id, podcasts, updated_at) VALUES ('settings', '{\"autoDownloadNewEpisodes\":false}', '2026-11-01T00:00:00.000Z')"
+            )
+        }
+
+        let upgraded = try LocalStore(unsyncedAt: dbURL)
+        let podcast = try upgraded.readBlocking { try Podcast.fetchOne($0, key: "pod-1") }
+        let settings = try upgraded.readBlocking { try AppSettings.current.fetch($0) }
+
+        #expect(podcast?.title == "Existing Show")
+        #expect(podcast?.isPinned == true)
+        #expect(podcast?.lastViewedAt == nil)
+        #expect(settings.podcasts.autoDownloadNewEpisodes == false)
+        #expect(settings.podcasts.recentEpisodeWindow == .threeMonths)
+
+        let viewedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        upgraded.edit(Podcast.self, id: "pod-1") { $0.lastViewedAt = viewedAt }
+        try await upgraded.write { _ in }.value
+
+        let saved = try upgraded.readBlocking { try Podcast.fetchOne($0, key: "pod-1") }
+        #expect(saved?.lastViewedAt == viewedAt)
+    }
 }

@@ -65,6 +65,8 @@ export const podcasts = sqliteTable("podcasts", {
   isSubscribed: bool("is_subscribed").notNull().default(true),
   /** Pinned shows sort first on the Podcasts tab. A column, not an override, so "Reset to Defaults" keeps it. */
   isPinned: bool("is_pinned").notNull().default(false),
+  /** When the user last opened this show's page; recent unfinished episodes newer than this highlight its badge. */
+  lastViewedAt: text("last_viewed_at"),
   /** `PodcastOverrides`: playback, retention, auto-download, cellular, intro/outro skip, priority. */
   overrides: json("overrides").notNull().default({}),
   createdAt: text("created_at").notNull(),

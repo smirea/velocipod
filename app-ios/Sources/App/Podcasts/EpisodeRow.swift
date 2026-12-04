@@ -42,6 +42,11 @@ struct EpisodeRow: View {
     var showsPodcastTitle = false
     var isActive = false
     var isPlaying = false
+    var surface: Color = Theme.background
+    var horizontalPadding: CGFloat = Theme.margin
+    var verticalPadding: CGFloat = 10
+    var artworkSize: CGFloat = 52
+    var artworkCornerRadius: CGFloat = Theme.tinyCornerRadius
     let progressSlot: DownloadProgressSlot
     let onPlay: () -> Void
     let onQueueNext: () -> Void
@@ -59,11 +64,11 @@ struct EpisodeRow: View {
                 CoverArtworkView(
                     key: item.coverKey ?? item.artworkURL?.absoluteString,
                     downloadCenter: downloadCenter,
-                    cornerRadius: Theme.tinyCornerRadius,
+                    cornerRadius: artworkCornerRadius,
                     placeholderSymbol: item.mediaKind == .audiobook ? "book.closed.fill" : "dot.radiowaves.left.and.right",
                     tint: item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent
                 )
-                .frame(width: 52, height: 52)
+                .frame(width: artworkSize, height: artworkSize)
                 .overlay(alignment: .bottomTrailing) { PlayBadge(isPlaying: isPlaying) }
             }
             .buttonStyle(.plain)
@@ -81,7 +86,7 @@ struct EpisodeRow: View {
                         }
                         Text(item.title)
                             .font(AppFont.rowTitle)
-                            .foregroundStyle(isPlayed ? Theme.textTertiary : Theme.textPrimary)
+                            .foregroundStyle(isPlayed ? Theme.textTertiary : isActive ? Theme.accent : Theme.textPrimary)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
                         Text(metaLine)
@@ -89,10 +94,9 @@ struct EpisodeRow: View {
                             .foregroundStyle(Theme.textSecondary)
                             .lineLimit(1)
                         if position > 0, item.durationSeconds > 0 {
-                            ProgressView(value: min(1, position / item.durationSeconds))
-                                .tint(isActive ? Theme.accent : Theme.textTertiary)
+                            ProgressCapsule(progress: position / item.durationSeconds, tint: isActive ? Theme.accent : Theme.podcastAccent)
                                 .frame(maxWidth: 160)
-                                .accessibilityHidden(true)
+                                .padding(.top, 2)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -108,9 +112,9 @@ struct EpisodeRow: View {
             .buttonStyle(.plain)
         }
         .unavailable(!canPlay)
-        .padding(.vertical, 10)
-        .padding(.horizontal, Theme.margin)
-        .background(isActive ? Theme.accent.opacity(0.08) : Theme.background)
+        .padding(.vertical, verticalPadding)
+        .padding(.horizontal, horizontalPadding)
+        .background(surface.overlay(isActive ? Theme.accent.opacity(0.08) : .clear))
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel(accessibilityText)
