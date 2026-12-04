@@ -17,6 +17,8 @@ env:
   API_URL: http://127.0.0.1:6161
   PRODUCTION_API_URL: https://velocipod.stf.lol
   API_PORT: 6161
+  HOST_PORT: 6165
+  HOST_ARCHIVE_DIR: /Volumes/Sparrow HDD/velocipod
   APP_ENV: development
   PROD_API_URL: https://velocipod.stf.lol
 

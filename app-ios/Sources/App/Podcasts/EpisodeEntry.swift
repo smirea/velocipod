@@ -8,6 +8,7 @@ struct EpisodeEntry: Identifiable, Hashable, Sendable {
     var state: MediaState?
     var local: LocalMedia?
     var localPosition: LocalPlaybackPosition?
+    var mirror: EpisodeMirror? = nil
 
     var id: String { episode.id }
     var isFinished: Bool { state?.isFinished ?? false }
@@ -29,7 +30,7 @@ struct EpisodeEntry: Identifiable, Hashable, Sendable {
     var durationSeconds: Double { local?.trueDurationSeconds ?? episode.durationSeconds }
 
     func playableItem(settings: AppSettings) -> PlayableItem {
-        .make(episode: episode, podcast: podcast, state: state, local: local, settings: settings)
+        .make(episode: episode, podcast: podcast, state: state, local: local, mirror: mirror, settings: settings)
     }
 
     static func byId(_ id: String) -> DatabaseQuery<EpisodeEntry?> {
@@ -40,7 +41,8 @@ struct EpisodeEntry: Identifiable, Hashable, Sendable {
                 podcast: try Podcast.fetchOne(db, key: episode.podcastId),
                 state: try MediaState.fetchOne(db, key: id),
                 local: try LocalMedia.fetchOne(db, key: id),
-                localPosition: try LocalPlaybackPosition.fetchOne(db, key: id)
+                localPosition: try LocalPlaybackPosition.fetchOne(db, key: id),
+                mirror: try EpisodeMirror.fetchOne(db, key: id)
             )
         }
     }

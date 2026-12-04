@@ -51,7 +51,9 @@ final class LocalStore {
                     measured_lufs REAL,
                     true_duration_seconds REAL,
                     local_chapters TEXT NOT NULL DEFAULT '[]',
-                    error_message TEXT
+                    error_message TEXT,
+                    audio_source TEXT NOT NULL DEFAULT 'origin',
+                    audio_hash TEXT
                 )
             """)
             // Additive upgrades for existing device installs created before these columns existed.
@@ -67,6 +69,12 @@ final class LocalStore {
             }
             if !existingCols.contains("next_retry_at") {
                 try db.execute(sql: "ALTER TABLE local_media ADD COLUMN next_retry_at TEXT")
+            }
+            if !existingCols.contains("audio_source") {
+                try db.execute(sql: "ALTER TABLE local_media ADD COLUMN audio_source TEXT NOT NULL DEFAULT 'origin'")
+            }
+            if !existingCols.contains("audio_hash") {
+                try db.execute(sql: "ALTER TABLE local_media ADD COLUMN audio_hash TEXT")
             }
             try db.execute(sql: """
                 CREATE TABLE IF NOT EXISTS local_playback_position (

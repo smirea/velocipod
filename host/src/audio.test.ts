@@ -49,6 +49,11 @@ describe("acoustic boundary refinement", () => {
     // Must land after the bumper (>41.0) and before host resumes (<41.5).
     expect(cut).toBeGreaterThan(41.0);
     expect(cut).toBeLessThan(41.5);
+
+    // Even with a continuous music bed and no silence gap, end cut must never clip past nextWordStart.
+    const continuous = synthWindow(3.2, [[0.0, 3.2, 0.25]]);
+    const continuousCut = findCleanEndCut(39.0, 39.2, 41.5, continuous);
+    expect(continuousCut).toBeLessThanOrEqual(41.46);
   });
 
   test("merges adjacent ad spans within two seconds and drops sub-five-second noise", async () => {

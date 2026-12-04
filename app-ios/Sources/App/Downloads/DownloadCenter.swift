@@ -66,6 +66,12 @@ final class DownloadCenter: DownloadCenterProtocol {
     private(set) var isOnline = true
     private(set) var lastPlan: StoragePlan?
     private(set) var availableDiskBytes: Int64 = 0
+    /// Live reachability of the user's home Mac mirror over Tailscale (or loopback in local dev).
+    private(set) var hostReachable = false
+    private(set) var lastHostError: String?
+    private(set) var lastHostCheckAt: Date?
+    private(set) var isCheckingHost = false
+    private(set) var isUpgradingMirrors = false
     /// Wired to the player so the playing item is never evicted.
     @ObservationIgnored var activeMediaIdProvider: @MainActor () -> String? = { nil }
     @ObservationIgnored var onDownloadFinished: ((String) -> Void)?
@@ -78,6 +84,7 @@ final class DownloadCenter: DownloadCenterProtocol {
     @ObservationIgnored private var wifiSession: URLSession?
     @ObservationIgnored private var cellularSession: URLSession?
     @ObservationIgnored private var tasks: [String: URLSessionDownloadTask] = [:]
+    @ObservationIgnored private var fallbackDownloads: [String: FallbackDownload] = [:]
     @ObservationIgnored private var coverTasks: [String: Task<URL?, Never>] = [:]
     @ObservationIgnored private var loudnessQueue: [(mediaId: String, kind: MediaKind)] = []
     @ObservationIgnored private var loudnessScanTask: Task<Void, Never>?
@@ -86,6 +93,13 @@ final class DownloadCenter: DownloadCenterProtocol {
     @ObservationIgnored private var lastMaintenanceAt = Date.distantPast
     @ObservationIgnored private var deferredMaintenance: Task<Void, Never>?
     @ObservationIgnored private var started = false
+
+    private struct FallbackDownload {
+        let url: String
+        let expectedBytes: Int64
+        let allowsCellular: Bool
+        let manual: Bool
+    }
 
     nonisolated static var coverDirectory: URL {
         URL.cachesDirectory.appending(path: "VelocipodCovers", directoryHint: .isDirectory)
@@ -278,27 +292,156 @@ final class DownloadCenter: DownloadCenterProtocol {
         try? await store.write { _ in }.value
     }
 
+    // MARK: - Home Mac Host
+
+    @discardableResult
+    func checkHostStatus(force: Bool = false) async -> Bool {
+        guard isOnline else {
+            hostReachable = false
+            return false
+        }
+        let host = try? await store.read { try HostStatus.current.fetch($0) }
+        guard let host = host ?? nil, !host.endpointUrl.isEmpty else {
+            hostReachable = false
+            lastHostError = nil
+            return false
+        }
+        if !force, let checked = lastHostCheckAt, Date.now.timeIntervalSince(checked) < 45 {
+            return hostReachable
+        }
+        let base = host.endpointUrl.hasSuffix("/") ? String(host.endpointUrl.dropLast()) : host.endpointUrl
+        guard let url = URL(string: "\(base)/status") else {
+            hostReachable = false
+            lastHostError = "Invalid home server URL."
+            return false
+        }
+        isCheckingHost = true
+        defer { isCheckingHost = false }
+        var request = URLRequest(url: url, timeoutInterval: 3.5)
+        request.setValue("Bearer \(AppEnvironment.ownerToken)", forHTTPHeaderField: "Authorization")
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            lastHostCheckAt = .now
+            if (200..<300).contains(code) {
+                hostReachable = true
+                lastHostError = nil
+                return true
+            }
+            hostReachable = false
+            lastHostError = "Home server answered HTTP \(code)."
+            return false
+        } catch {
+            lastHostCheckAt = .now
+            hostReachable = false
+            lastHostError = error.localizedDescription
+            return false
+        }
+    }
+
+    func refreshHostHarnesses() async -> String? {
+        guard isOnline else { return "Offline." }
+        let host = try? await store.read { try HostStatus.current.fetch($0) }
+        guard let host = host ?? nil, !host.endpointUrl.isEmpty else { return "Home server not configured." }
+        let base = host.endpointUrl.hasSuffix("/") ? String(host.endpointUrl.dropLast()) : host.endpointUrl
+        guard let url = URL(string: "\(base)/harnesses/refresh") else { return "Invalid home server URL." }
+        var request = URLRequest(url: url, timeoutInterval: 20)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(AppEnvironment.ownerToken)", forHTTPHeaderField: "Authorization")
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200..<300).contains(code) else { return "Home server answered HTTP \(code)." }
+            hostReachable = true
+            lastHostError = nil
+            lastHostCheckAt = .now
+            return nil
+        } catch {
+            hostReachable = false
+            lastHostError = error.localizedDescription
+            return error.localizedDescription
+        }
+    }
+
+    func triggerHostProcessing(episodeId: String) async {
+        guard isOnline, hostReachable else { return }
+        let host = try? await store.read { try HostStatus.current.fetch($0) }
+        guard let host = host ?? nil, !host.endpointUrl.isEmpty else { return }
+        let base = host.endpointUrl.hasSuffix("/") ? String(host.endpointUrl.dropLast()) : host.endpointUrl
+        let escaped = episodeId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? episodeId
+        guard let url = URL(string: "\(base)/episodes/\(escaped)/process") else { return }
+        var request = URLRequest(url: url, timeoutInterval: 5)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(AppEnvironment.ownerToken)", forHTTPHeaderField: "Authorization")
+        _ = try? await URLSession.shared.data(for: request)
+    }
+
     // MARK: - DownloadCenterProtocol
 
     func download(item: PlayableItem, manual: Bool, allowCellularOverride: Bool) {
-        let source: StorageSource
         if item.mediaKind == .audiobook, let key = item.mediaKey {
-            source = .r2(key: key)
-        } else if let url = item.remoteAudioURL {
-            source = .url(url.absoluteString)
-        } else if let key = item.mediaKey {
-            source = .r2(key: key)
-        } else {
-            Self.log.error("No download source for \(item.id, privacy: .public)")
+            enqueue(
+                mediaId: item.id, kind: .audiobook, source: .r2(key: key), expectedBytes: item.audioSizeBytes,
+                allowsCellular: item.allowsCellular || allowCellularOverride, manual: manual, resetOverrides: manual
+            )
             return
         }
-        if manual, item.mediaKind == .episode {
+        guard item.mediaKind == .episode, let remoteURL = item.remoteAudioURL else {
+            if let key = item.mediaKey {
+                enqueue(
+                    mediaId: item.id, kind: item.mediaKind, source: .r2(key: key), expectedBytes: item.audioSizeBytes,
+                    allowsCellular: item.allowsCellular || allowCellularOverride, manual: manual, resetOverrides: manual
+                )
+            } else {
+                Self.log.error("No download source for \(item.id, privacy: .public)")
+            }
+            return
+        }
+        if manual {
             store.updateMediaState(id: item.id, kind: .episode) { $0.isManuallyAdded = true }
         }
-        enqueue(
-            mediaId: item.id, kind: item.mediaKind, source: source, expectedBytes: item.audioSizeBytes,
-            allowsCellular: item.allowsCellular || allowCellularOverride, manual: manual, resetOverrides: manual
-        )
+        let allowCell = item.allowsCellular || allowCellularOverride
+        Task {
+            let lookup = try? await store.read { db in
+                (
+                    episode: try Episode.fetchOne(db, key: item.id),
+                    mirror: try EpisodeMirror.fetchOne(db, key: item.id),
+                    host: try HostStatus.current.fetch(db),
+                    settings: try AppSettings.current.fetch(db)
+                )
+            }
+            if let host = lookup?.host, !host.endpointUrl.isEmpty, lookup?.settings.host.adSkippingEnabled == true, lastHostCheckAt == nil {
+                _ = await checkHostStatus(force: false)
+            }
+            let episode = lookup?.episode ?? Episode(id: item.id, podcastId: item.podcastId ?? "", guid: item.id, title: item.title, audioUrl: remoteURL.absoluteString)
+            let route = HostDownloadDecision.resolveEpisodeSource(
+                episode: episode,
+                mirror: lookup?.mirror,
+                host: lookup?.host,
+                hostReachable: hostReachable,
+                adSkippingEnabled: lookup?.settings.host.adSkippingEnabled ?? true,
+                isImmediate: true
+            )
+            let source: StorageSource
+            switch route {
+            case let .mirror(url, fallbackURL):
+                source = .mirror(url: url, fallbackURL: fallbackURL)
+            case let .originFallback(url, reason):
+                source = .url(url)
+                if !hostReachable { lastHostError = lastHostError ?? reason }
+                if hostReachable, lookup?.mirror?.status != .ready, lookup?.mirror?.status != .processing {
+                    Task { await triggerHostProcessing(episodeId: item.id) }
+                }
+            case let .origin(url):
+                source = .url(url)
+            case .waitForHost:
+                source = .url(remoteURL.absoluteString)
+            }
+            enqueue(
+                mediaId: item.id, kind: .episode, source: source, expectedBytes: item.audioSizeBytes,
+                allowsCellular: allowCell, manual: manual, resetOverrides: manual
+            )
+        }
     }
 
     func cancelDownload(mediaId: String) {
@@ -377,20 +520,31 @@ final class DownloadCenter: DownloadCenterProtocol {
             lastMaintenanceAt = .now
         }
 
+        if isOnline {
+            _ = await checkHostStatus(force: false)
+        }
+
         let inFlightReceived = tasks.mapValues { max(Int64(0), $0.countOfBytesReceived) }
         let activeMediaId = activeMediaIdProvider()
         let currentOnWiFi = onWiFi
-        let computed: (diskBytes: Int64, plan: StoragePlan, localMap: [String: LocalMedia])? = await Task.detached(priority: .utility) { [store] in
+        let currentHostReachable = hostReachable
+        let computed: (diskBytes: Int64, plan: StoragePlan, snapshot: Snapshot, localMap: [String: LocalMedia], statesMap: [String: MediaState], mirrorsMap: [String: EpisodeMirror])? = await Task.detached(priority: .utility) { [store] in
             let diskBytes = Self.availableDiskBytes()
             guard let snapshot = try? await store.read({ try Snapshot.fetch($0) }) else { return nil }
             let localMap = Dictionary(snapshot.local.map { ($0.mediaId, $0) }, uniquingKeysWith: { a, _ in a })
+            let statesMap = Dictionary(snapshot.states.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let mirrorsMap = Dictionary(snapshot.mirrors.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             let input = StoragePlannerInput(
                 settings: snapshot.settings.storage,
                 podcastSettings: snapshot.settings.podcasts,
+                hostSettings: snapshot.settings.host,
+                hostStatus: snapshot.hostStatus,
+                hostReachable: currentHostReachable,
+                mirrors: mirrorsMap,
                 audiobooks: snapshot.audiobooks,
                 podcasts: snapshot.podcasts,
                 episodes: snapshot.episodes,
-                states: Dictionary(snapshot.states.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }),
+                states: statesMap,
                 localMedia: localMap,
                 queueItemIds: snapshot.queue,
                 activeMediaId: activeMediaId,
@@ -398,7 +552,7 @@ final class DownloadCenter: DownloadCenterProtocol {
                 inFlightReceivedBytes: inFlightReceived,
                 onWiFi: currentOnWiFi
             )
-            return (diskBytes, StoragePlanner.plan(input), localMap)
+            return (diskBytes, StoragePlanner.plan(input), snapshot, localMap, statesMap, mirrorsMap)
         }.value
 
         guard let computed else {
@@ -425,6 +579,114 @@ final class DownloadCenter: DownloadCenterProtocol {
                 resetOverrides: false
             )
         }
+
+        await upgradeMirrorsIfNeeded(
+            snapshot: computed.snapshot,
+            localMap: computed.localMap,
+            statesMap: computed.statesMap,
+            mirrorsMap: computed.mirrorsMap
+        )
+    }
+
+    /// Transparently upgrades downloaded RSS fallback episodes to the Mac mirror once it is reachable and ready.
+    private func upgradeMirrorsIfNeeded(
+        snapshot: Snapshot,
+        localMap: [String: LocalMedia],
+        statesMap: [String: MediaState],
+        mirrorsMap: [String: EpisodeMirror]
+    ) async {
+        guard isOnline, onWiFi, hostReachable, !isUpgradingMirrors else { return }
+        let actions = HostDownloadDecision.upgradeCandidates(
+            localMedia: localMap,
+            states: statesMap,
+            mirrors: mirrorsMap,
+            host: snapshot.hostStatus,
+            hostReachable: hostReachable,
+            activeMediaId: activeMediaIdProvider(),
+            adSkippingEnabled: snapshot.settings.host.adSkippingEnabled
+        )
+        guard !actions.isEmpty else { return }
+        isUpgradingMirrors = true
+        defer { isUpgradingMirrors = false }
+        let hostEndpoint = snapshot.hostStatus?.endpointUrl
+
+        for action in actions {
+            switch action {
+            case .markAsMirror(let mediaId):
+                let mirror = mirrorsMap[mediaId]
+                store.write { db in
+                    guard var row = try LocalMedia.fetchOne(db, key: mediaId), row.state == .downloaded else { return }
+                    row.audioSource = .mirror
+                    if let hash = mirror?.audioHash, !hash.isEmpty { row.audioHash = hash }
+                    try row.save(db)
+                }
+                if mirror?.hasTranscript == true {
+                    _ = try? await Self.transcript(
+                        key: HostDownloadDecision.mirrorTranscriptKey(episodeId: mediaId),
+                        hostEndpoint: hostEndpoint
+                    )
+                }
+            case let .redownloadFromMirror(mediaId, urlString):
+                guard tasks[mediaId] == nil, activeMediaIdProvider() != mediaId,
+                      let url = URL(string: urlString) else { continue }
+                var request = URLRequest(url: url, timeoutInterval: 60)
+                request.setValue("Bearer \(AppEnvironment.ownerToken)", forHTTPHeaderField: "Authorization")
+                do {
+                    let (tempURL, response) = try await URLSession.shared.download(for: request)
+                    let http = response as? HTTPURLResponse
+                    let status = http?.statusCode ?? 0
+                    let mime = http?.mimeType?.lowercased() ?? ""
+                    guard (200..<300).contains(status), !mime.hasPrefix("text/") else {
+                        try? FileManager.default.removeItem(at: tempURL)
+                        continue
+                    }
+                    // Re-check right before swapping so we never touch an episode the user just started listening to.
+                    let latestState = (try? await store.read { try MediaState.fetchOne($0, key: mediaId) }) ?? nil
+                    guard activeMediaIdProvider() != mediaId, latestState?.isInProgress != true else {
+                        try? FileManager.default.removeItem(at: tempURL)
+                        continue
+                    }
+                    let fm = FileManager.default
+                    var destination = LocalMedia.fileURL(mediaId: mediaId, mediaKind: .episode)
+                    try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    _ = try? fm.replaceItemAt(destination, withItemAt: tempURL)
+                    if fm.fileExists(atPath: tempURL.path) {
+                        try? fm.removeItem(at: destination)
+                        try fm.moveItem(at: tempURL, to: destination)
+                    }
+                    var values = URLResourceValues()
+                    values.isExcludedFromBackup = true
+                    try? destination.setResourceValues(values)
+                    let size = (try? fm.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)?.int64Value ?? 0
+                    let headerHash = http?.value(forHTTPHeaderField: "X-Velocipod-Audio-Hash")
+                    let mirror = mirrorsMap[mediaId]
+                    store.write { db in
+                        guard var row = try LocalMedia.fetchOne(db, key: mediaId) else { return }
+                        row.state = .downloaded
+                        row.sizeBytes = size
+                        row.audioSource = .mirror
+                        row.audioHash = headerHash ?? mirror?.audioHash
+                        if let lufs = mirror?.integratedLufs { row.measuredLufs = lufs }
+                        if let dur = mirror?.durationSeconds, dur > 0 { row.trueDurationSeconds = dur }
+                        row.downloadedAt = .now
+                        row.errorMessage = nil
+                        try row.save(db)
+                    }
+                    if mirror?.hasTranscript == true {
+                        _ = try? await Self.transcript(
+                            key: HostDownloadDecision.mirrorTranscriptKey(episodeId: mediaId),
+                            hostEndpoint: hostEndpoint
+                        )
+                    }
+                    Self.log.info("Upgraded \(mediaId, privacy: .public) to Mac mirror")
+                } catch {
+                    Self.log.error("Mirror upgrade failed for \(mediaId, privacy: .public): \(String(describing: error))")
+                    hostReachable = false
+                    lastHostError = error.localizedDescription
+                    break
+                }
+            }
+        }
     }
 
     // MARK: - Transfers
@@ -443,9 +705,23 @@ final class DownloadCenter: DownloadCenterProtocol {
             Self.log.error("DownloadCenter.start() was not called before download \(mediaId, privacy: .public)")
             return
         }
+        let audioSource: LocalAudioSource
+        switch source {
+        case .r2:
+            audioSource = .r2
+            fallbackDownloads.removeValue(forKey: mediaId)
+        case let .mirror(_, fallbackURL):
+            audioSource = .mirror
+            fallbackDownloads[mediaId] = FallbackDownload(
+                url: fallbackURL, expectedBytes: expectedBytes, allowsCellular: allowsCellular, manual: manual
+            )
+        case .url:
+            audioSource = .origin
+            fallbackDownloads.removeValue(forKey: mediaId)
+        }
         let resumeURL = resumeDataURL(mediaId)
         let task: URLSessionDownloadTask
-        if let resume = try? Data(contentsOf: resumeURL) {
+        if audioSource != .mirror, let resume = try? Data(contentsOf: resumeURL) {
             try? FileManager.default.removeItem(at: resumeURL)
             task = session.downloadTask(withResumeData: resume)
         } else {
@@ -455,13 +731,14 @@ final class DownloadCenter: DownloadCenterProtocol {
             }
             task = session.downloadTask(with: request)
         }
-        task.taskDescription = TaskRef(mediaId: mediaId, kind: kind).description
+        task.taskDescription = TaskRef(mediaId: mediaId, kind: kind, audioSource: audioSource).description
         if expectedBytes > 0 { task.countOfBytesClientExpectsToReceive = expectedBytes }
         tasks[mediaId] = task
         setProgress(0, for: mediaId)
         store.write { db in
             var row = try LocalMedia.fetchOne(db, key: mediaId) ?? LocalMedia(mediaId: mediaId, mediaKind: kind)
             row.state = .downloading
+            row.audioSource = audioSource
             row.isManualDownload = row.isManualDownload || manual
             if resetOverrides {
                 row.userRemoved = false
@@ -482,6 +759,11 @@ final class DownloadCenter: DownloadCenterProtocol {
             var request = URLRequest(url: AppEnvironment.mediaURL(forKey: key))
             request.setValue("Bearer \(AppEnvironment.ownerToken)", forHTTPHeaderField: "Authorization")
             return request
+        case .mirror(let string, _):
+            guard let url = URL(string: string), let scheme = url.scheme, ["http", "https"].contains(scheme) else { return nil }
+            var request = URLRequest(url: url, timeoutInterval: 20)
+            request.setValue("Bearer \(AppEnvironment.ownerToken)", forHTTPHeaderField: "Authorization")
+            return request
         case .url(let string):
             guard let url = URL(string: string), let scheme = url.scheme, ["http", "https"].contains(scheme) else { return nil }
             return URLRequest(url: url)
@@ -498,13 +780,20 @@ final class DownloadCenter: DownloadCenterProtocol {
         if fraction >= 1 || fraction - previous >= 0.015 { setProgress(fraction, for: ref.mediaId) }
     }
 
-    fileprivate func didFinish(_ ref: TaskRef, sizeBytes: Int64) {
+    fileprivate func didFinish(_ ref: TaskRef, sizeBytes: Int64, headerHash: String?) {
         tasks[ref.mediaId] = nil
+        fallbackDownloads.removeValue(forKey: ref.mediaId)
         setProgress(nil, for: ref.mediaId)
+        if ref.audioSource == .mirror {
+            hostReachable = true
+            lastHostError = nil
+        }
         let write = store.write { db in
             var row = try LocalMedia.fetchOne(db, key: ref.mediaId) ?? LocalMedia(mediaId: ref.mediaId, mediaKind: ref.kind)
             row.state = .downloaded
             row.sizeBytes = sizeBytes
+            row.audioSource = ref.audioSource
+            if let headerHash, !headerHash.isEmpty { row.audioHash = headerHash }
             row.downloadedAt = .now
             row.retryCount = 0
             row.nextRetryAt = nil
@@ -517,12 +806,48 @@ final class DownloadCenter: DownloadCenterProtocol {
             _ = try? await write.value
             onDownloadFinished?(ref.mediaId)
             if ref.kind == .episode {
+                if headerHash == nil {
+                    let fileURL = LocalMedia.fileURL(mediaId: ref.mediaId, mediaKind: .episode)
+                    if let sha = await Self.computeSHA256(of: fileURL) {
+                        store.write { db in
+                            guard var row = try LocalMedia.fetchOne(db, key: ref.mediaId) else { return }
+                            row.audioHash = sha
+                            try row.save(db)
+                        }
+                    }
+                }
+                if ref.audioSource == .mirror {
+                    let info = try? await store.read { db in
+                        (
+                            hasTranscript: try EpisodeMirror.fetchOne(db, key: ref.mediaId)?.hasTranscript ?? false,
+                            endpoint: try HostStatus.current.fetch(db)?.endpointUrl
+                        )
+                    }
+                    if info?.hasTranscript == true {
+                        _ = try? await Self.transcript(
+                            key: HostDownloadDecision.mirrorTranscriptKey(episodeId: ref.mediaId),
+                            hostEndpoint: info?.endpoint
+                        )
+                    }
+                }
                 enqueueLoudnessScan(mediaId: ref.mediaId, kind: ref.kind)
             } else if let key = try? await store.read({ db in try Audiobook.fetchOne(db, key: ref.mediaId)?.transcriptKey }) {
                 // A downloaded book should show its transcript offline too.
                 _ = try? await Self.transcript(key: key)
             }
         }
+    }
+
+    private nonisolated static func computeSHA256(of fileURL: URL) async -> String? {
+        await Task.detached(priority: .utility) {
+            guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return nil }
+            defer { try? handle.close() }
+            var hasher = SHA256()
+            while let chunk = try? handle.read(upToCount: 256 * 1024), !chunk.isEmpty {
+                hasher.update(data: chunk)
+            }
+            return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        }.value
     }
 
     /// Serializes post-download full-file decodes so simultaneous podcast downloads never thrash CPU/disk.
@@ -551,6 +876,19 @@ final class DownloadCenter: DownloadCenterProtocol {
     fileprivate func didFail(_ ref: TaskRef, message: String, resumeData: Data?, cancelled: Bool) {
         let wasTracked = tasks.removeValue(forKey: ref.mediaId) != nil
         setProgress(nil, for: ref.mediaId)
+        if ref.audioSource == .mirror, !cancelled, let fallback = fallbackDownloads.removeValue(forKey: ref.mediaId) {
+            // Transparent fallback: if the Mac mirror drops mid-transfer, fetch the RSS enclosure seamlessly.
+            hostReachable = false
+            lastHostError = "Home server transfer failed (\(message)); fell back to RSS."
+            lastHostCheckAt = .now
+            enqueue(
+                mediaId: ref.mediaId, kind: ref.kind, source: .url(fallback.url),
+                expectedBytes: fallback.expectedBytes, allowsCellular: fallback.allowsCellular,
+                manual: fallback.manual, resetOverrides: false
+            )
+            return
+        }
+        fallbackDownloads.removeValue(forKey: ref.mediaId)
         if let resumeData { try? resumeData.write(to: resumeDataURL(ref.mediaId)) }
         guard wasTracked || !cancelled else { return }
         Self.log.error("Download \(ref.mediaId, privacy: .public) failed: \(message, privacy: .public)")
@@ -673,11 +1011,23 @@ final class DownloadCenter: DownloadCenterProtocol {
 
     // MARK: - Transcripts
 
-    /// Keys are content-addressed, so a cached file never goes stale. Decoding a 60-hour book's ~8 MB runs off the main actor.
-    nonisolated static func transcript(key: String) async throws -> Transcript {
+    /// Keys are content-addressed for R2 audiobooks, or `host:episode/<id>` for Mac-mirrored podcasts.
+    /// Cache is always checked first so downloaded items keep transcripts offline.
+    nonisolated static func transcript(key: String, hostEndpoint: String? = nil) async throws -> Transcript {
         let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
         let file = transcriptDirectory.appending(path: "\(digest.prefix(32)).json")
-        var request = URLRequest(url: AppEnvironment.mediaURL(forKey: key))
+        let requestURL: URL
+        if let episodeId = HostDownloadDecision.episodeIdFromMirrorTranscriptKey(key) {
+            if let data = try? Data(contentsOf: file), let cached = try? Transcript.decode(data) { return cached }
+            guard let hostEndpoint, !hostEndpoint.isEmpty,
+                  let url = URL(string: HostDownloadDecision.mirrorTranscriptURL(endpoint: hostEndpoint, episodeId: episodeId)) else {
+                throw DownloadError.hostUnavailable
+            }
+            requestURL = url
+        } else {
+            requestURL = AppEnvironment.mediaURL(forKey: key)
+        }
+        var request = URLRequest(url: requestURL, timeoutInterval: 15)
         request.setValue("Bearer \(AppEnvironment.ownerToken)", forHTTPHeaderField: "Authorization")
         return try await Task.detached(priority: .userInitiated) {
             if let data = try? Data(contentsOf: file), let cached = try? Transcript.decode(data) { return cached }
@@ -693,11 +1043,13 @@ final class DownloadCenter: DownloadCenterProtocol {
 
     enum DownloadError: LocalizedError {
         case invalidURL
+        case hostUnavailable
         case http(Int)
 
         var errorDescription: String? {
             switch self {
             case .invalidURL: "The download URL is invalid."
+            case .hostUnavailable: "Connect to your Home Server to load this transcript."
             case .http(let status): "The server answered HTTP \(status)."
             }
         }
@@ -708,6 +1060,8 @@ final class DownloadCenter: DownloadCenterProtocol {
 
 private struct Snapshot: Sendable {
     var settings: AppSettings
+    var hostStatus: HostStatus?
+    var mirrors: [EpisodeMirror]
     var audiobooks: [Audiobook]
     var podcasts: [Podcast]
     var episodes: [Episode]
@@ -718,6 +1072,8 @@ private struct Snapshot: Sendable {
     static func fetch(_ db: Database) throws -> Snapshot {
         Snapshot(
             settings: try AppSettings.fetchOne(db, key: AppSettings.rowID) ?? AppSettings(),
+            hostStatus: try HostStatus.current.fetch(db),
+            mirrors: try EpisodeMirror.fetchAll(db),
             audiobooks: try Audiobook.fetchAll(db, sql: Audiobook.listSQL),
             podcasts: try Podcast.fetchAll(db),
             episodes: try Episode.fetchAll(db, sql: Episode.listSQL),
@@ -734,20 +1090,30 @@ private struct Snapshot: Sendable {
 private struct TaskRef: CustomStringConvertible, Sendable {
     let mediaId: String
     let kind: MediaKind
+    let audioSource: LocalAudioSource
 
-    init(mediaId: String, kind: MediaKind) {
+    init(mediaId: String, kind: MediaKind, audioSource: LocalAudioSource) {
         self.mediaId = mediaId
         self.kind = kind
+        self.audioSource = audioSource
     }
 
     init?(_ description: String?) {
-        guard let description, let colon = description.firstIndex(of: ":"),
-              let kind = MediaKind(rawValue: String(description[..<colon])) else { return nil }
+        guard let description, let firstColon = description.firstIndex(of: ":"),
+              let kind = MediaKind(rawValue: String(description[..<firstColon])) else { return nil }
         self.kind = kind
-        mediaId = String(description[description.index(after: colon)...])
+        let rest = description[description.index(after: firstColon)...]
+        if let secondColon = rest.firstIndex(of: ":"),
+           let source = LocalAudioSource(rawValue: String(rest[..<secondColon])) {
+            self.audioSource = source
+            self.mediaId = String(rest[rest.index(after: secondColon)...])
+        } else {
+            self.audioSource = kind == .audiobook ? .r2 : .origin
+            self.mediaId = String(rest)
+        }
     }
 
-    var description: String { "\(kind.rawValue):\(mediaId)" }
+    var description: String { "\(kind.rawValue):\(audioSource.rawValue):\(mediaId)" }
 }
 
 /// `owner` is assigned once in `DownloadCenter.init`, before either session exists, and never again.
@@ -797,7 +1163,8 @@ private final class SessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
             values.isExcludedFromBackup = true
             try destination.setResourceValues(values)
             let size = (try fm.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)?.int64Value ?? 0
-            Task { @MainActor [owner] in owner?.didFinish(ref, sizeBytes: size) }
+            let headerHash = http?.value(forHTTPHeaderField: "X-Velocipod-Audio-Hash")
+            Task { @MainActor [owner] in owner?.didFinish(ref, sizeBytes: size, headerHash: headerHash) }
         } catch {
             let message = error.localizedDescription
             Task { @MainActor [owner] in owner?.didFail(ref, message: message, resumeData: nil, cancelled: false) }

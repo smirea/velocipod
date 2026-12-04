@@ -1,0 +1,4 @@
+{
+	"title": "Automatic podcast ad skipping via Home Mac server, scrubber markers, and transcripts",
+	"description": "Your Mac archives podcasts to your external drive, transcribes locally with FluidAudio, detects ads with your chosen AI harness, and streams ad-marked audio and transcripts over Tailscale with automatic RSS fallback."
+}

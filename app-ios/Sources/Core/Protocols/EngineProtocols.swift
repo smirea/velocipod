@@ -33,6 +33,7 @@ protocol AudioPlaybackEngineProtocol: AnyObject {
     func stop()
     func seek(to seconds: Double, bypassSkipAtStart: Bool)
     func updateConfig(_ config: EffectivePlaybackConfig)
+    func updateSkipSegments(_ skipSegments: [SkipSegment])
     func setVolume(_ volume: Float)
 }
 

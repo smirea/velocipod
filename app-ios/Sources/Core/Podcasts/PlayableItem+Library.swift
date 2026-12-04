@@ -7,26 +7,31 @@ extension PlayableItem {
         podcast: Podcast?,
         state: MediaState?,
         local: LocalMedia?,
+        mirror: EpisodeMirror? = nil,
         settings: AppSettings
     ) -> PlayableItem {
-        PlayableItem(
+        let adSkips = HostDownloadDecision.effectiveAdSkips(mirror: mirror, local: local, settings: settings)
+        let transcriptKey = mirror?.hasTranscript == true
+            ? HostDownloadDecision.mirrorTranscriptKey(episodeId: episode.id)
+            : nil
+        return PlayableItem(
             id: episode.id,
             mediaKind: .episode,
             title: episode.title,
             subtitle: podcast?.title ?? "Podcast",
             author: podcast?.author ?? "",
             podcastId: episode.podcastId,
-            durationSeconds: local?.trueDurationSeconds ?? episode.durationSeconds,
+            durationSeconds: local?.trueDurationSeconds ?? (mirror?.durationSeconds ?? 0 > 0 ? mirror!.durationSeconds : episode.durationSeconds),
             sampleRateHz: 44100,
-            integratedLufs: local?.measuredLufs,
+            integratedLufs: local?.measuredLufs ?? mirror?.integratedLufs,
             chapters: local?.localChapters ?? [],
-            skipSegments: [],
+            skipSegments: adSkips,
             mediaKey: nil,
             remoteAudioURL: URL(string: episode.audioUrl),
             coverKey: nil,
             artworkURL: (episode.artworkUrl ?? podcast?.artworkUrl).flatMap(URL.init(string:)),
             pdfKey: nil,
-            transcriptKey: nil,
+            transcriptKey: transcriptKey,
             summary: episode.summary,
             audioSizeBytes: episode.audioSizeBytes,
             initialPositionSeconds: state?.isFinished == true ? 0 : state?.positionSeconds ?? 0,

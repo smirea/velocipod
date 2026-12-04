@@ -146,23 +146,19 @@ struct NowPlayingSheet: View {
                 }
                 .padding(.horizontal, Theme.margin)
 
+                let adSegments = item.skipSegments.filter { $0.enabled && ($0.kind == .ad || $0.kind == .sponsor) }
+                let adTotalSeconds = adSegments.reduce(0.0) { $0 + max(0, $1.endSeconds - $1.startSeconds) }
+
                 VStack(spacing: 6) {
-                    Slider(
-                        value: Binding(
-                            get: { position },
-                            set: { scrubPosition = $0 }
-                        ),
-                        in: 0...duration,
-                        onEditingChanged: { editing in
-                            isScrubbing = editing
-                            if !editing {
-                                session.seek(to: scrubPosition, recordUndo: true)
-                            }
-                        }
-                    )
-                    .tint(Theme.accent)
-                    .accessibilityLabel("Playback position")
-                    .accessibilityValue("\(Formatters.clock(position)) of \(Formatters.clock(duration))")
+                    PlaybackScrubber(
+                        position: position,
+                        duration: duration,
+                        adSegments: adSegments,
+                        isScrubbing: $isScrubbing,
+                        scrubPosition: $scrubPosition
+                    ) { target in
+                        session.seek(to: target, recordUndo: true)
+                    }
 
                     HStack {
                         Text(Formatters.clock(position))
@@ -173,6 +169,19 @@ struct NowPlayingSheet: View {
                             Text("\(Formatters.remaining(max(0, chapter.endSeconds - position), rate: rate)) in ch.")
                                 .font(AppFont.rowDetail)
                                 .foregroundStyle(Theme.textTertiary)
+                            Spacer()
+                        } else if !adSegments.isEmpty {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(Theme.adSkip)
+                                    .frame(width: 6, height: 6)
+                                    .accessibilityHidden(true)
+                                Text("\(adSegments.count) \(adSegments.count == 1 ? "ad" : "ads") · \(Formatters.timeSaved(adTotalSeconds))")
+                                    .font(AppFont.rowDetail)
+                                    .foregroundStyle(Theme.textSecondary)
+                            }
+                            .accessibilityElement(children: .combine)
+                            .accessibilityLabel("\(adSegments.count) \(adSegments.count == 1 ? "ad" : "ads") skipped, \(Formatters.timeSaved(adTotalSeconds))")
                             Spacer()
                         }
                         Text("-\(Formatters.clock(max(0, (duration - position) / max(0.5, rate))))")
@@ -544,5 +553,93 @@ private struct ChaptersAndBookmarksPane: View {
             return
         }
         session.seek(to: seconds, recordUndo: true)
+    }
+}
+
+/// Custom scrubber track that renders skipped ad/sponsor segments in `Theme.adSkip` so listeners can see
+/// every detected ad break directly on the timeline and scrub past or into one deliberately.
+private struct PlaybackScrubber: View {
+    let position: Double
+    let duration: Double
+    let adSegments: [SkipSegment]
+    @Binding var isScrubbing: Bool
+    @Binding var scrubPosition: Double
+    let onCommit: (Double) -> Void
+
+    var body: some View {
+        let clampedDuration = max(1, duration)
+        let fraction = min(1, max(0, position / clampedDuration))
+        let trackHeight: CGFloat = isScrubbing ? 8 : 6
+        let thumbDiameter: CGFloat = isScrubbing ? 18 : 14
+
+        GeometryReader { proxy in
+            let width = max(1, proxy.size.width)
+            let thumbX = width * fraction
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Theme.separator)
+                    .frame(height: trackHeight)
+
+                Capsule()
+                    .fill(Theme.accent)
+                    .frame(width: max(0, thumbX), height: trackHeight)
+
+                ForEach(Array(adSegments.enumerated()), id: \.offset) { _, segment in
+                    let startFrac = min(1, max(0, segment.startSeconds / clampedDuration))
+                    let endFrac = min(1, max(startFrac, segment.endSeconds / clampedDuration))
+                    let segX = width * startFrac
+                    let segWidth = max(3, width * (endFrac - startFrac))
+                    RoundedRectangle(cornerRadius: trackHeight / 2)
+                        .fill(Theme.adSkip)
+                        .frame(width: segWidth, height: trackHeight)
+                        .offset(x: segX)
+                }
+
+                Circle()
+                    .fill(Color.white)
+                    .overlay(Circle().stroke(Theme.accent.opacity(0.35), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.22), radius: 3, y: 1)
+                    .frame(width: thumbDiameter, height: thumbDiameter)
+                    .offset(x: min(max(0, thumbX - thumbDiameter / 2), width - thumbDiameter))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(.rect)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let frac = min(1, max(0, value.location.x / width))
+                        if !isScrubbing { isScrubbing = true }
+                        scrubPosition = frac * clampedDuration
+                    }
+                    .onEnded { value in
+                        let frac = min(1, max(0, value.location.x / width))
+                        let target = frac * clampedDuration
+                        scrubPosition = target
+                        isScrubbing = false
+                        onCommit(target)
+                    }
+            )
+        }
+        .frame(height: 28)
+        .animation(.easeOut(duration: 0.12), value: isScrubbing)
+        .accessibilityElement()
+        .accessibilityLabel("Playback position")
+        .accessibilityValue(
+            adSegments.isEmpty
+                ? "\(Formatters.clock(position)) of \(Formatters.clock(clampedDuration))"
+                : "\(Formatters.clock(position)) of \(Formatters.clock(clampedDuration)), \(adSegments.count) ad segments marked"
+        )
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                onCommit(min(clampedDuration, position + 15))
+            case .decrement:
+                onCommit(max(0, position - 15))
+            @unknown default:
+                break
+            }
+        }
+        .feedback("PlaybackScrubber", data: (position: Int(position), ads: adSegments.count))
     }
 }

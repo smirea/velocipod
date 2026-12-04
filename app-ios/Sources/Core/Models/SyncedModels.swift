@@ -652,6 +652,17 @@ struct ListeningStats: Codable, Hashable, Sendable {
     var skipSavedSeconds: Double = 0
 }
 
+struct HostSettings: Codable, Hashable, Sendable {
+    /// `nil` = Unlimited (subject to `freeSpaceFloorBytes`).
+    var storageCapBytes: Int64?
+    /// Always preserve at least 50 GB free on the external archive drive.
+    var freeSpaceFloorBytes: Int64 = 50 * 1024 * 1024 * 1024
+    var harness: String = "grok"
+    var model: String = "grok-4.7"
+    var reasoningEffort: String = "medium"
+    var adSkippingEnabled: Bool = true
+}
+
 struct AppSettings: SyncedRecord {
     static let table = "settings"
     static let rowID = "settings"
@@ -660,6 +671,7 @@ struct AppSettings: SyncedRecord {
     var playback: PlaybackSettings = PlaybackSettings()
     var storage: StorageSettings = StorageSettings()
     var podcasts: PodcastGlobalSettings = PodcastGlobalSettings()
+    var host: HostSettings = HostSettings()
     var stats: ListeningStats = ListeningStats()
     var updatedAt: Date = .now
 
@@ -667,6 +679,7 @@ struct AppSettings: SyncedRecord {
         playback: PlaybackSettings = PlaybackSettings(),
         storage: StorageSettings = StorageSettings(),
         podcasts: PodcastGlobalSettings = PodcastGlobalSettings(),
+        host: HostSettings = HostSettings(),
         stats: ListeningStats = ListeningStats(),
         updatedAt: Date = .now
     ) {
@@ -674,6 +687,7 @@ struct AppSettings: SyncedRecord {
         self.playback = playback
         self.storage = storage
         self.podcasts = podcasts
+        self.host = host
         self.stats = stats
         self.updatedAt = updatedAt
     }
@@ -683,6 +697,7 @@ struct AppSettings: SyncedRecord {
         playback = row.json("playback", over: PlaybackSettings())
         storage = row.json("storage", over: StorageSettings())
         podcasts = row.json("podcasts", over: PodcastGlobalSettings())
+        host = row.json("host", over: HostSettings())
         stats = row.json("stats", over: ListeningStats())
         updatedAt = (try? row.instant("updated_at", optional: true)) ?? .now
     }
@@ -692,6 +707,7 @@ struct AppSettings: SyncedRecord {
         container["playback"] = try RowJSON.text(playback)
         container["storage"] = try RowJSON.text(storage)
         container["podcasts"] = try RowJSON.text(podcasts)
+        container["host"] = try RowJSON.text(host)
         container["stats"] = try RowJSON.text(stats)
         container["updated_at"] = Instant.text(updatedAt)
     }
@@ -736,5 +752,211 @@ struct AppSettings: SyncedRecord {
             return allowsCellular(override: podcast.overrides.cellularOverride)
         }
         return storage.allowCellularDownloads
+    }
+}
+
+// MARK: - EpisodeMirror (Published by home Mac host)
+
+enum MirrorStatus: String, Codable, Hashable, Sendable {
+    case pending
+    case processing
+    case ready
+    case evicted
+    case failed
+}
+
+struct EpisodeMirror: Stamped {
+    static let table = "episode_mirrors"
+
+    var id: String
+    var status: MirrorStatus
+    var audioSizeBytes: Int64
+    var audioHash: String
+    var durationSeconds: Double
+    var integratedLufs: Double?
+    var skipSegments: [SkipSegment]
+    var hasTranscript: Bool
+    var processedWith: String
+    var processedAt: Date?
+    var error: String?
+    var updatedAt: Date
+
+    init(
+        id: String,
+        status: MirrorStatus = .pending,
+        audioSizeBytes: Int64 = 0,
+        audioHash: String = "",
+        durationSeconds: Double = 0,
+        integratedLufs: Double? = nil,
+        skipSegments: [SkipSegment] = [],
+        hasTranscript: Bool = false,
+        processedWith: String = "",
+        processedAt: Date? = nil,
+        error: String? = nil,
+        updatedAt: Date = .now
+    ) {
+        self.id = id
+        self.status = status
+        self.audioSizeBytes = audioSizeBytes
+        self.audioHash = audioHash
+        self.durationSeconds = durationSeconds
+        self.integratedLufs = integratedLufs
+        self.skipSegments = skipSegments
+        self.hasTranscript = hasTranscript
+        self.processedWith = processedWith
+        self.processedAt = processedAt
+        self.error = error
+        self.updatedAt = updatedAt
+    }
+
+    init(row: Row) throws {
+        id = row["id"]
+        status = MirrorStatus(rawValue: row["status"] ?? "pending") ?? .pending
+        audioSizeBytes = row["audio_size_bytes"] ?? 0
+        audioHash = row["audio_hash"] ?? ""
+        durationSeconds = row["duration_seconds"] ?? 0
+        integratedLufs = row["integrated_lufs"]
+        skipSegments = (try? row.json("skip_segments")) ?? []
+        hasTranscript = row.flag("has_transcript")
+        processedWith = row["processed_with"] ?? ""
+        processedAt = try row.instant("processed_at", optional: true)
+        error = row["error"]
+        updatedAt = try row.instant("updated_at")
+    }
+
+    func encode(to container: inout PersistenceContainer) throws {
+        container["id"] = id
+        container["status"] = status.rawValue
+        container["audio_size_bytes"] = audioSizeBytes
+        container["audio_hash"] = audioHash
+        container["duration_seconds"] = durationSeconds
+        container["integrated_lufs"] = integratedLufs
+        container["skip_segments"] = try RowJSON.text(skipSegments)
+        container["has_transcript"] = hasTranscript ? 1 : 0
+        container["processed_with"] = processedWith
+        container["processed_at"] = processedAt.map(Instant.text)
+        container["error"] = error
+        container["updated_at"] = Instant.text(updatedAt)
+    }
+
+    static let all = DatabaseQuery<[EpisodeMirror]>([]) { db in
+        try EpisodeMirror.fetchAll(db, sql: "SELECT * FROM episode_mirrors")
+    }
+
+    static func byId(_ id: String) -> DatabaseQuery<EpisodeMirror?> {
+        DatabaseQuery(nil) { db in try EpisodeMirror.fetchOne(db, key: id) }
+    }
+}
+
+// MARK: - HostStatus (Singleton row published by home Mac host)
+
+struct HostHarnessModel: Codable, Hashable, Sendable, Identifiable {
+    var id: String
+    var label: String
+    var reasoningEfforts: [String]
+    var defaultEffort: String?
+}
+
+struct HostHarnessInfo: Codable, Hashable, Sendable, Identifiable {
+    var id: String
+    var label: String
+    var available: Bool
+    var detail: String?
+    var defaultModel: String?
+    var models: [HostHarnessModel]
+}
+
+struct HostStatus: Stamped {
+    static let table = "host_status"
+    static let rowID = "primary"
+
+    var id: String
+    var endpointUrl: String
+    var hostName: String
+    var driveName: String
+    var driveMounted: Bool
+    var driveTotalBytes: Int64
+    var driveFreeBytes: Int64
+    var archiveUsedBytes: Int64
+    var archiveEpisodeCount: Int
+    var queueDepth: Int
+    var processingEpisodeId: String?
+    var harnesses: [HostHarnessInfo]
+    var lastSeenAt: Date
+    var lastError: String?
+    var updatedAt: Date
+
+    init(
+        id: String = HostStatus.rowID,
+        endpointUrl: String = "",
+        hostName: String = "",
+        driveName: String = "",
+        driveMounted: Bool = false,
+        driveTotalBytes: Int64 = 0,
+        driveFreeBytes: Int64 = 0,
+        archiveUsedBytes: Int64 = 0,
+        archiveEpisodeCount: Int = 0,
+        queueDepth: Int = 0,
+        processingEpisodeId: String? = nil,
+        harnesses: [HostHarnessInfo] = [],
+        lastSeenAt: Date = .now,
+        lastError: String? = nil,
+        updatedAt: Date = .now
+    ) {
+        self.id = id
+        self.endpointUrl = endpointUrl
+        self.hostName = hostName
+        self.driveName = driveName
+        self.driveMounted = driveMounted
+        self.driveTotalBytes = driveTotalBytes
+        self.driveFreeBytes = driveFreeBytes
+        self.archiveUsedBytes = archiveUsedBytes
+        self.archiveEpisodeCount = archiveEpisodeCount
+        self.queueDepth = queueDepth
+        self.processingEpisodeId = processingEpisodeId
+        self.harnesses = harnesses
+        self.lastSeenAt = lastSeenAt
+        self.lastError = lastError
+        self.updatedAt = updatedAt
+    }
+
+    init(row: Row) throws {
+        id = row["id"]
+        endpointUrl = row["endpoint_url"] ?? ""
+        hostName = row["host_name"] ?? ""
+        driveName = row["drive_name"] ?? ""
+        driveMounted = row.flag("drive_mounted")
+        driveTotalBytes = row["drive_total_bytes"] ?? 0
+        driveFreeBytes = row["drive_free_bytes"] ?? 0
+        archiveUsedBytes = row["archive_used_bytes"] ?? 0
+        archiveEpisodeCount = row["archive_episode_count"] ?? 0
+        queueDepth = row["queue_depth"] ?? 0
+        processingEpisodeId = row["processing_episode_id"]
+        harnesses = (try? row.json("harnesses")) ?? []
+        lastSeenAt = try row.instant("last_seen_at")
+        lastError = row["last_error"]
+        updatedAt = try row.instant("updated_at")
+    }
+
+    func encode(to container: inout PersistenceContainer) throws {
+        container["id"] = id
+        container["endpoint_url"] = endpointUrl
+        container["host_name"] = hostName
+        container["drive_name"] = driveName
+        container["drive_mounted"] = driveMounted ? 1 : 0
+        container["drive_total_bytes"] = driveTotalBytes
+        container["drive_free_bytes"] = driveFreeBytes
+        container["archive_used_bytes"] = archiveUsedBytes
+        container["archive_episode_count"] = archiveEpisodeCount
+        container["queue_depth"] = queueDepth
+        container["processing_episode_id"] = processingEpisodeId
+        container["harnesses"] = try RowJSON.text(harnesses)
+        container["last_seen_at"] = Instant.text(lastSeenAt)
+        container["last_error"] = lastError
+        container["updated_at"] = Instant.text(updatedAt)
+    }
+
+    static let current = DatabaseQuery<HostStatus?>(nil) { db in
+        try HostStatus.fetchOne(db, key: HostStatus.rowID)
     }
 }

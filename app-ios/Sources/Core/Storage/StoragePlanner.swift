@@ -3,6 +3,10 @@ import Foundation
 struct StoragePlannerInput: Sendable {
     var settings: StorageSettings
     var podcastSettings: PodcastGlobalSettings
+    var hostSettings: HostSettings
+    var hostStatus: HostStatus?
+    var hostReachable: Bool
+    var mirrors: [String: EpisodeMirror]
     var audiobooks: [Audiobook]
     var podcasts: [Podcast]
     var episodes: [Episode]
@@ -18,6 +22,10 @@ struct StoragePlannerInput: Sendable {
     init(
         settings: StorageSettings = StorageSettings(),
         podcastSettings: PodcastGlobalSettings = PodcastGlobalSettings(),
+        hostSettings: HostSettings = HostSettings(),
+        hostStatus: HostStatus? = nil,
+        hostReachable: Bool = false,
+        mirrors: [String: EpisodeMirror] = [:],
         audiobooks: [Audiobook] = [],
         podcasts: [Podcast] = [],
         episodes: [Episode] = [],
@@ -32,6 +40,10 @@ struct StoragePlannerInput: Sendable {
     ) {
         self.settings = settings
         self.podcastSettings = podcastSettings
+        self.hostSettings = hostSettings
+        self.hostStatus = hostStatus
+        self.hostReachable = hostReachable
+        self.mirrors = mirrors
         self.audiobooks = audiobooks
         self.podcasts = podcasts
         self.episodes = episodes
@@ -82,6 +94,7 @@ struct StorageRank: Comparable, Hashable, Sendable {
 
 enum StorageSource: Hashable, Sendable {
     case r2(key: String)
+    case mirror(url: String, fallbackURL: String)
     case url(String)
 }
 
@@ -170,14 +183,43 @@ enum StoragePlanner {
         for episode in input.episodes {
             let state = input.states[episode.id]
             let podcast = podcastsById[episode.podcastId]
+            let local = input.localMedia[episode.id]
+            let isImmediate = episode.id == input.activeMediaId
+                || local?.state == .queued
+                || local?.isPinned == true
+                || local?.isManualDownload == true
+            let source: StorageSource?
+            if episode.audioUrl.isEmpty {
+                source = nil
+            } else {
+                let route = HostDownloadDecision.resolveEpisodeSource(
+                    episode: episode,
+                    mirror: input.mirrors[episode.id],
+                    host: input.hostStatus,
+                    hostReachable: input.hostReachable,
+                    adSkippingEnabled: input.hostSettings.adSkippingEnabled,
+                    isImmediate: isImmediate,
+                    now: input.now
+                )
+                switch route {
+                case let .mirror(url, fallbackURL):
+                    source = .mirror(url: url, fallbackURL: fallbackURL)
+                case .waitForHost:
+                    source = nil
+                case let .originFallback(url, _), let .origin(url):
+                    source = .url(url)
+                }
+            }
+            let mirrorBytes = input.mirrors[episode.id]?.audioSizeBytes ?? 0
             let estimated = episode.durationSeconds > 0
                 ? Int64(episode.durationSeconds * estimatedBytesPerSecond)
                 : fallbackEpisodeBytes
+            let catalogBytes = mirrorBytes > 0 ? mirrorBytes : (episode.audioSizeBytes > 0 ? episode.audioSizeBytes : estimated)
             items[episode.id] = Item(
                 id: episode.id,
                 kind: .episode,
-                catalogBytes: episode.audioSizeBytes > 0 ? episode.audioSizeBytes : estimated,
-                source: episode.audioUrl.isEmpty ? nil : .url(episode.audioUrl),
+                catalogBytes: catalogBytes,
+                source: source,
                 state: state,
                 podcast: podcast,
                 publishedAt: episode.publishedAt,

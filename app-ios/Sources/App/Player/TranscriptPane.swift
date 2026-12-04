@@ -12,6 +12,7 @@ struct TranscriptPane: View {
     @State private var loaded: Loaded?
     @State private var failure: String?
     @State private var following = true
+    @Observe(HostStatus.current, async: true) private var hostStatus
 
     private struct Loaded {
         let key: String
@@ -43,7 +44,7 @@ struct TranscriptPane: View {
     private func load() async {
         failure = nil
         do {
-            let transcript = try await DownloadCenter.transcript(key: transcriptKey)
+            let transcript = try await DownloadCenter.transcript(key: transcriptKey, hostEndpoint: hostStatus?.endpointUrl)
             loaded = Loaded(key: transcriptKey, transcript: transcript, paragraphs: transcript.paragraphs(chapters: item.chapters))
         } catch {
             failure = error.localizedDescription

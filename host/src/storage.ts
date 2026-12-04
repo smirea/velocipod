@@ -181,10 +181,10 @@ export function measureArchive(archiveDir: string): { usedBytes: number; audioFi
   if (!existsSync(podcastsDir)) return { usedBytes: 0, audioFiles };
 
   for (const showEntry of readdirSync(podcastsDir, { withFileTypes: true })) {
-    if (!showEntry.isDirectory()) continue;
+    if (!showEntry.isDirectory() || showEntry.name.startsWith(".")) continue;
     const showDir = join(podcastsDir, showEntry.name);
     for (const file of readdirSync(showDir, { withFileTypes: true })) {
-      if (!file.isFile()) continue;
+      if (!file.isFile() || file.name.startsWith(".")) continue;
       const fullPath = join(showDir, file.name);
       try {
         const size = statSync(fullPath).size;

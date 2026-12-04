@@ -116,6 +116,7 @@ export function findCleanEndCut(
   if (nextWordFrame <= searchFrom) return Math.max(0, nextWordStart - SPEECH_LEAD_IN_SECONDS);
 
   // Walk backward from just inside `nextWord` until we hit sustained silence right before `nextWord` begins.
+  const latestSafeCut = Math.max(adWordEndStart + MIN_WORD_SPEECH_SECONDS, nextWordStart - 0.04);
   let seenSpeech = false;
   let quietRun = 0;
   for (let i = nextWordFrame; i >= searchFrom; i--) {
@@ -127,22 +128,23 @@ export function findCleanEndCut(
       if (quietRun >= SILENCE_RUN_FRAMES) {
         const speechOnsetFrame = i + SILENCE_RUN_FRAMES;
         const speechOnsetTime = windowStart + speechOnsetFrame * frameSec;
-        return Math.max(adWordEndStart + MIN_WORD_SPEECH_SECONDS, speechOnsetTime - SPEECH_LEAD_IN_SECONDS);
+        return Math.min(latestSafeCut, Math.max(adWordEndStart + MIN_WORD_SPEECH_SECONDS, speechOnsetTime - SPEECH_LEAD_IN_SECONDS));
       }
     }
   }
 
-  // Continuous segue without pause: snap to the lowest-energy dip immediately before `nextWordStart`.
-  const dipFrom = Math.max(searchFrom, nextWordFrame - Math.round(0.4 / frameSec));
-  let bestIdx = nextWordFrame;
-  let bestDb = db[nextWordFrame]!;
-  for (let i = dipFrom; i <= nextWordFrame; i++) {
+  // Continuous segue without pause: snap to the lowest-energy dip strictly before `nextWordStart`.
+  const dipTo = Math.min(db.length - 1, Math.max(searchFrom, Math.floor((latestSafeCut - windowStart) / frameSec)));
+  const dipFrom = Math.max(searchFrom, dipTo - Math.round(0.4 / frameSec));
+  let bestIdx = dipTo;
+  let bestDb = db[dipTo]!;
+  for (let i = dipFrom; i <= dipTo; i++) {
     if (db[i]! < bestDb) {
       bestDb = db[i]!;
       bestIdx = i;
     }
   }
-  return Math.max(0, windowStart + bestIdx * frameSec);
+  return Math.min(latestSafeCut, Math.max(0, windowStart + bestIdx * frameSec));
 }
 
 function findLastWordBefore(words: TranscriptWord[], boundaryStart: number): TranscriptWord | undefined {
@@ -280,8 +282,16 @@ export async function downloadAudioToFile(
       hasher.update(value);
       if (!writer.write(value)) {
         await new Promise<void>((resolveWrite, rejectWrite) => {
-          writer.once("drain", resolveWrite);
-          writer.once("error", rejectWrite);
+          const onDrain = () => {
+            writer.off("error", onError);
+            resolveWrite();
+          };
+          const onError = (err: Error) => {
+            writer.off("drain", onDrain);
+            rejectWrite(err);
+          };
+          writer.once("drain", onDrain);
+          writer.once("error", onError);
         });
       }
     }

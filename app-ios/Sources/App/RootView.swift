@@ -54,6 +54,7 @@ struct RootView: View {
     @State private var podcastsPath = NavigationPath()
     @State private var presentedPDF: PresentedPDF?
     @State private var pdfError: String?
+    @Observe(HostNoticeSnapshot.current, async: true) private var hostNoticeSnapshot
 
     private var podcastActions: PodcastPlaybackActions {
         PodcastPlaybackActions(
@@ -130,11 +131,12 @@ struct RootView: View {
 
             Tab("Settings", systemImage: "gearshape", value: .settings) {
                 NavigationStack {
-                    SettingsTabView(session: session, downloads: downloadCenter) {
+                    SettingsTabView(session: session, downloadCenter: downloadCenter) {
                         StorageManagerView(downloadCenter: downloadCenter)
                     }
                 }
             }
+            .badge(hostNoticeSnapshot.evaluate(hostReachable: downloadCenter.hostReachable, lastHostError: downloadCenter.lastHostError).badgeText.map(Text.init))
         }
         .tabBarMinimizeBehavior(.onScrollDown)
         .tabViewBottomAccessory(isEnabled: hasMiniPlayer) {

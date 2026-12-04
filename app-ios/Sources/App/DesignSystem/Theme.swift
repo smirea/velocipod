@@ -17,6 +17,7 @@ enum Theme {
     static let podcastAccent = Color(hex: 0xFC7E0F)
     static let smartSpeed = Color(hex: 0x34C759)
     static let voiceBoost = Color(hex: 0x0A84FF)
+    static let adSkip = Color(hex: 0xBF5AF2)
     static let destructive = Color(hex: 0xFF453A)
     static let warning = Color(hex: 0xFF9F0A)
     static let success = Color(hex: 0x30D158)

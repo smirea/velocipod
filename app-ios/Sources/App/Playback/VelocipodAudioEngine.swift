@@ -199,6 +199,19 @@ final class VelocipodAudioEngine: AudioPlaybackEngineProtocol {
         publish()
     }
 
+    func updateSkipSegments(_ skipSegments: [SkipSegment]) {
+        guard isLoaded, let config, explicitSegments != skipSegments else {
+            explicitSegments = skipSegments
+            return
+        }
+        explicitSegments = skipSegments
+        let frame = currentFrame()
+        flushToken += 1
+        pendingPositionFrame = frame
+        producer.reconfigure(config: config, segments: resolvedSegments(for: config), at: frame, flushToken: flushToken)
+        publish()
+    }
+
     func setVolume(_ volume: Float) {
         self.volume = min(max(volume, 0), 1)
         graph.engine.mainMixerNode.outputVolume = self.volume

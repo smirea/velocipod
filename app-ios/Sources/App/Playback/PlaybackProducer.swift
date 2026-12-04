@@ -28,6 +28,7 @@ final class PlaybackProducer: @unchecked Sendable {
     private let mapper = TimelineMapper.standard
     private let chunkFrames = 4096
     private let skipFadeFrames: Int
+    private let adSkipFadeFrames: Int
     private let seekFadeInFrames: Int
     private let skipEndTolerance: Int64
     private let onError: @Sendable (String) -> Void
@@ -62,13 +63,15 @@ final class PlaybackProducer: @unchecked Sendable {
         self.onError = onError
         let timeline = TimelineMapper.standard
         skipFadeFrames = Int((timeline.sampleRateHz * 0.015).rounded())
+        adSkipFadeFrames = Int((timeline.sampleRateHz * 0.035).rounded())
         seekFadeInFrames = Int((timeline.sampleRateHz * 0.005).rounded())
         skipEndTolerance = timeline.frames(forSeconds: 0.15)
-        let scratchCapacity = max(4096, skipFadeFrames) + 2048
+        let maxFade = max(skipFadeFrames, adSkipFadeFrames)
+        let scratchCapacity = max(4096, maxFade) + 2048
         scratchLeft = .allocate(capacity: scratchCapacity)
         scratchRight = .allocate(capacity: scratchCapacity)
-        fadeLeft = .allocate(capacity: skipFadeFrames)
-        fadeRight = .allocate(capacity: skipFadeFrames)
+        fadeLeft = .allocate(capacity: maxFade)
+        fadeRight = .allocate(capacity: maxFade)
         emitLeft = .allocate(capacity: scratchCapacity)
         emitRight = .allocate(capacity: scratchCapacity)
     }
@@ -209,7 +212,7 @@ final class PlaybackProducer: @unchecked Sendable {
     private func step() {
         stepScheduled = false
         guard let item, !reachedEOF, !failed else { return }
-        let headroom = chunkFrames + smartSpeed.analysisFrameCount + skipFadeFrames
+        let headroom = chunkFrames + smartSpeed.analysisFrameCount + max(skipFadeFrames, adSkipFadeFrames)
         for _ in 0..<8 {
             guard ring.writableFrames >= headroom, ring.writableTags >= 32 else {
                 // Full: keep polling while the consumer drains it; when paused, idle until `setPlaying(true)`.
@@ -275,7 +278,8 @@ final class PlaybackProducer: @unchecked Sendable {
             return
         }
 
-        let outgoing = try item.source.read(left: fadeLeft, right: fadeRight, maxFrames: skipFadeFrames)
+        let fadeFrames = (skip.segment.kind == .ad || skip.segment.kind == .sponsor) ? adSkipFadeFrames : skipFadeFrames
+        let outgoing = try item.source.read(left: fadeLeft, right: fadeRight, maxFrames: fadeFrames)
         if skipsToEnd || outgoing == 0 {
             EqualPowerCrossfade.fadeOut(fadeLeft, frameCount: outgoing)
             EqualPowerCrossfade.fadeOut(fadeRight, frameCount: outgoing)
@@ -285,17 +289,17 @@ final class PlaybackProducer: @unchecked Sendable {
             finishStream()
             return
         }
-        (fadeLeft + outgoing).update(repeating: 0, count: skipFadeFrames - outgoing)
-        (fadeRight + outgoing).update(repeating: 0, count: skipFadeFrames - outgoing)
+        (fadeLeft + outgoing).update(repeating: 0, count: fadeFrames - outgoing)
+        (fadeRight + outgoing).update(repeating: 0, count: fadeFrames - outgoing)
 
         try item.source.seek(toFrame: skip.endFrame)
-        let incoming = try item.source.read(left: scratchLeft, right: scratchRight, maxFrames: skipFadeFrames)
+        let incoming = try item.source.read(left: scratchLeft, right: scratchRight, maxFrames: fadeFrames)
         guard incoming > 0 else {
-            EqualPowerCrossfade.fadeOut(fadeLeft, frameCount: skipFadeFrames)
-            EqualPowerCrossfade.fadeOut(fadeRight, frameCount: skipFadeFrames)
-            scratchLeft.update(from: fadeLeft, count: skipFadeFrames)
-            scratchRight.update(from: fadeRight, count: skipFadeFrames)
-            feedSmartSpeed(frameCount: skipFadeFrames, sourceStart: skip.startFrame)
+            EqualPowerCrossfade.fadeOut(fadeLeft, frameCount: fadeFrames)
+            EqualPowerCrossfade.fadeOut(fadeRight, frameCount: fadeFrames)
+            scratchLeft.update(from: fadeLeft, count: fadeFrames)
+            scratchRight.update(from: fadeRight, count: fadeFrames)
+            feedSmartSpeed(frameCount: fadeFrames, sourceStart: skip.startFrame)
             finishStream()
             return
         }

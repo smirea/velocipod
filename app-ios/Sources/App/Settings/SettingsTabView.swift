@@ -4,7 +4,7 @@ import SwiftUI
 struct SettingsTabView<StorageDestination: View>: View {
     @Environment(LocalStore.self) private var store
     let session: PlayerSession
-    let downloads: any DownloadCenterProtocol
+    let downloadCenter: DownloadCenter
     @ViewBuilder let storageDestination: () -> StorageDestination
 
     @Observe(AppSettings.current, async: true) private var settings
@@ -12,6 +12,7 @@ struct SettingsTabView<StorageDestination: View>: View {
     @Observe(MediaState.all, async: true) private var mediaStates
     @Observe(Audiobook.summaries, async: true) private var audiobooks
     @Observe(Podcast.subscribed, async: true) private var subscribedPodcasts
+    @Observe(HostNoticeSnapshot.current, async: true) private var hostNoticeSnapshot
 
     @State private var isMaintainingStorage = false
 
@@ -20,6 +21,11 @@ struct SettingsTabView<StorageDestination: View>: View {
         let downloadedBytes = downloadedItems.reduce(Int64(0)) { $0 + $1.sizeBytes }
         let finishedBooks = mediaStates.count { $0.mediaKind == .audiobook && $0.isFinished }
         let finishedEpisodes = mediaStates.count { $0.mediaKind == .episode && $0.isFinished }
+        let hostNotice = hostNoticeSnapshot.evaluate(
+            hostReachable: downloadCenter.hostReachable,
+            lastHostError: downloadCenter.lastHostError
+        )
+        let host = hostNoticeSnapshot.host
 
         Form {
             Section {
@@ -27,6 +33,34 @@ struct SettingsTabView<StorageDestination: View>: View {
                     ChangelogView()
                 } label: {
                     Label("Changelog", systemImage: "clock.arrow.circlepath")
+                }
+            }
+
+            if hostNotice.hasWarning {
+                Section {
+                    NavigationLink {
+                        HostSettingsView(downloadCenter: downloadCenter)
+                    } label: {
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(Theme.warning)
+                                .padding(.top, 2)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(hostNotice.headline ?? "Home Server Notice")
+                                    .font(AppFont.rowTitle)
+                                    .foregroundStyle(Theme.textPrimary)
+                                if let detail = hostNotice.detail {
+                                    Text(detail)
+                                        .font(AppFont.rowDetail)
+                                        .foregroundStyle(Theme.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .feedback("HostWarningRow", data: hostNotice.headline ?? "")
                 }
             }
 
@@ -176,6 +210,29 @@ struct SettingsTabView<StorageDestination: View>: View {
                     }
                 }
 
+                NavigationLink {
+                    HostSettingsView(downloadCenter: downloadCenter)
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Home Server")
+                            Text(hostSubtitle(host: host, reachable: downloadCenter.hostReachable))
+                                .font(AppFont.rowDetail)
+                                .foregroundStyle(hostNotice.hasWarning ? Theme.warning : Theme.textSecondary)
+                        }
+                        Spacer()
+                        if hostNotice.hasWarning {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(Theme.warning)
+                                .accessibilityHidden(true)
+                        } else if host != nil {
+                            Text(settings.host.storageCapBytes.map(Formatters.bytes) ?? "Unlimited")
+                                .font(AppFont.chip)
+                                .foregroundStyle(Theme.accent)
+                        }
+                    }
+                }
+
                 Toggle("Allow Cellular Downloads", isOn: Binding(
                     get: { settings.storage.allowCellularDownloads },
                     set: { value in store.updateSettings { $0.storage.allowCellularDownloads = value } }
@@ -198,7 +255,7 @@ struct SettingsTabView<StorageDestination: View>: View {
                     guard !isMaintainingStorage else { return }
                     isMaintainingStorage = true
                     Task {
-                        await downloads.runStorageMaintenance()
+                        await downloadCenter.runStorageMaintenance()
                         isMaintainingStorage = false
                     }
                 } label: {
@@ -217,7 +274,7 @@ struct SettingsTabView<StorageDestination: View>: View {
                     Text(Formatters.timeSaved(settings.stats.smartSpeedSavedSeconds + session.snapshot.smartSpeedSavedSeconds))
                         .font(AppFont.time)
                 }
-                LabeledContent("Intros / Outros Skipped") {
+                LabeledContent("Ads & Intros Skipped") {
                     Text(Formatters.timeSaved(settings.stats.skipSavedSeconds))
                         .font(AppFont.time)
                 }
@@ -237,6 +294,20 @@ struct SettingsTabView<StorageDestination: View>: View {
         }
         .tabRoot("Settings", hidesNavigationBar: true)
         .feedback(self)
+    }
+
+    private func hostSubtitle(host: HostStatus?, reachable: Bool) -> String {
+        guard let host, !host.endpointUrl.isEmpty else {
+            return "Not configured"
+        }
+        if !host.driveMounted {
+            return "\(host.driveName.isEmpty ? "Drive" : host.driveName) disconnected"
+        }
+        if !reachable {
+            return "\(host.hostName.isEmpty ? "Mac" : host.hostName) unreachable"
+        }
+        let driveLabel = host.driveName.isEmpty ? "Drive" : host.driveName
+        return "\(driveLabel) · \(Formatters.bytes(host.driveFreeBytes)) free"
     }
 
     @ViewBuilder

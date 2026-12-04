@@ -537,6 +537,8 @@ final class PlayerSession {
                 localPos: try LocalPlaybackPosition.fetchOne(db, key: item.id),
                 state: try MediaState.fetchOne(db, key: item.id),
                 localMedia: try LocalMedia.fetchOne(db, key: item.id),
+                mirror: item.mediaKind == .episode ? try EpisodeMirror.fetchOne(db, key: item.id) : nil,
+                settings: (try? AppSettings.current.fetch(db)) ?? AppSettings(),
                 book: item.mediaKind == .audiobook && (item.chapters.isEmpty || item.summary.isEmpty)
                     ? try Audiobook.fetchOne(db, key: item.id) : nil,
                 episode: item.mediaKind == .episode && item.summary.isEmpty
@@ -556,8 +558,9 @@ final class PlayerSession {
         } else {
             startPosition = stored?.localPos?.positionSeconds ?? stored?.state?.positionSeconds ?? item.initialPositionSeconds
         }
-        let resolvedLufs = item.integratedLufs ?? localMedia?.measuredLufs
-        let resolvedDuration = localMedia?.trueDurationSeconds ?? item.durationSeconds
+        let resolvedLufs = item.integratedLufs ?? localMedia?.measuredLufs ?? stored?.mirror?.integratedLufs
+        let mirrorDuration = stored?.mirror?.durationSeconds ?? 0
+        let resolvedDuration = localMedia?.trueDurationSeconds ?? (mirrorDuration > 0 ? mirrorDuration : item.durationSeconds)
         let catalogChapters = stored?.book?.chapters ?? item.chapters
         let resolvedChapters = catalogChapters.isEmpty ? (localMedia?.localChapters ?? []) : catalogChapters
         let resolvedSummary = if !item.summary.isEmpty {
@@ -565,13 +568,26 @@ final class PlayerSession {
         } else {
             stored?.book?.description ?? stored?.episode?.summary ?? ""
         }
+        let resolvedSkips: [SkipSegment]
+        if item.mediaKind == .episode, let settings = stored?.settings {
+            let mirrorSkips = HostDownloadDecision.effectiveAdSkips(
+                mirror: stored?.mirror,
+                local: localMedia,
+                settings: settings
+            )
+            resolvedSkips = mirrorSkips.isEmpty ? item.skipSegments : mirrorSkips
+        } else {
+            resolvedSkips = item.skipSegments
+        }
+        let resolvedTranscriptKey = item.transcriptKey
+            ?? (stored?.mirror?.hasTranscript == true ? HostDownloadDecision.mirrorTranscriptKey(episodeId: item.id) : nil)
         let hydrated = PlayableItem(
             id: item.id, mediaKind: item.mediaKind, title: item.title, subtitle: item.subtitle,
             author: item.author, podcastId: item.podcastId, durationSeconds: resolvedDuration,
             sampleRateHz: item.sampleRateHz, integratedLufs: resolvedLufs, chapters: resolvedChapters,
-            skipSegments: item.skipSegments, mediaKey: item.mediaKey, remoteAudioURL: item.remoteAudioURL,
+            skipSegments: resolvedSkips, mediaKey: item.mediaKey, remoteAudioURL: item.remoteAudioURL,
             coverKey: item.coverKey, artworkURL: item.artworkURL, pdfKey: item.pdfKey,
-            transcriptKey: item.transcriptKey,
+            transcriptKey: resolvedTranscriptKey,
             summary: resolvedSummary, audioSizeBytes: item.audioSizeBytes, initialPositionSeconds: startPosition,
             effectiveConfig: item.effectiveConfig, allowsCellular: item.allowsCellular
         )
@@ -583,7 +599,7 @@ final class PlayerSession {
                 durationSeconds: resolvedDuration,
                 integratedLufs: resolvedLufs,
                 config: hydrated.effectiveConfig,
-                skipSegments: item.skipSegments
+                skipSegments: resolvedSkips
             )
             guard generation == loadGeneration else { return }
             // Reset only now: `engine.load` halts the outgoing item, and that stop flushes its savings again.
@@ -790,7 +806,8 @@ final class PlayerSession {
             }
             if let ep = try? Episode.fetchOne(db, key: mediaId) {
                 let podcast = try? Podcast.fetchOne(db, key: ep.podcastId)
-                return .make(episode: ep, podcast: podcast, state: state, local: local, settings: settings)
+                let mirror = try? EpisodeMirror.fetchOne(db, key: ep.id)
+                return .make(episode: ep, podcast: podcast, state: state, local: local, mirror: mirror, settings: settings)
             }
             return nil
         }
@@ -838,21 +855,52 @@ final class PlayerSession {
     }
 
     private func observeRemoteSkipIntervals() {
+        struct ObservedSettings: Equatable {
+            let skipBack: Int
+            let skipForward: Int
+            let adSkipping: Bool
+        }
         settingsObservation = ValueObservation.trackingConstantRegion(AppSettings.current.fetch)
-            .map { [$0.playback.skipBackSeconds, $0.playback.skipForwardSeconds] }
+            .map { ObservedSettings(skipBack: $0.playback.skipBackSeconds, skipForward: $0.playback.skipForwardSeconds, adSkipping: $0.host.adSkippingEnabled) }
             .removeDuplicates()
             .start(
                 in: store.database.pool,
                 scheduling: .immediate,
                 onError: { Self.log.error("Settings observation failed: \(String(describing: $0))") },
-                onChange: { [weak self] intervals in
-                    self?.skipBackSeconds = intervals[0]
-                    self?.skipForwardSeconds = intervals[1]
+                onChange: { [weak self] values in
+                    guard let self else { return }
+                    self.skipBackSeconds = values.skipBack
+                    self.skipForwardSeconds = values.skipForward
                     let cc = MPRemoteCommandCenter.shared()
-                    cc.skipBackwardCommand.preferredIntervals = [NSNumber(value: intervals[0])]
-                    cc.skipForwardCommand.preferredIntervals = [NSNumber(value: intervals[1])]
+                    cc.skipBackwardCommand.preferredIntervals = [NSNumber(value: values.skipBack)]
+                    cc.skipForwardCommand.preferredIntervals = [NSNumber(value: values.skipForward)]
+                    self.refreshActiveSkipSegments()
                 }
             )
+    }
+
+    private func refreshActiveSkipSegments() {
+        guard let existing = currentItem, existing.mediaKind == .episode else { return }
+        Task {
+            let resolved = try? await store.read { db -> [SkipSegment] in
+                let mirror = try EpisodeMirror.fetchOne(db, key: existing.id)
+                let local = try LocalMedia.fetchOne(db, key: existing.id)
+                let settings = try AppSettings.current.fetch(db)
+                return HostDownloadDecision.effectiveAdSkips(mirror: mirror, local: local, settings: settings)
+            }
+            guard let resolved, let current = currentItem, current.id == existing.id, current.skipSegments != resolved else { return }
+            currentItem = PlayableItem(
+                id: current.id, mediaKind: current.mediaKind, title: current.title, subtitle: current.subtitle,
+                author: current.author, podcastId: current.podcastId, durationSeconds: current.durationSeconds,
+                sampleRateHz: current.sampleRateHz, integratedLufs: current.integratedLufs, chapters: current.chapters,
+                skipSegments: resolved, mediaKey: current.mediaKey, remoteAudioURL: current.remoteAudioURL,
+                coverKey: current.coverKey, artworkURL: current.artworkURL, pdfKey: current.pdfKey,
+                transcriptKey: current.transcriptKey, summary: current.summary, audioSizeBytes: current.audioSizeBytes,
+                initialPositionSeconds: snapshot.currentTimeSeconds, effectiveConfig: current.effectiveConfig,
+                allowsCellular: current.allowsCellular
+            )
+            engine.updateSkipSegments(resolved)
+        }
     }
 
     nonisolated private static func installRemoteCommands(session: PlayerSession) {

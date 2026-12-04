@@ -9,6 +9,12 @@ enum LocalDownloadState: String, Codable, Hashable, Sendable {
     case removed
 }
 
+enum LocalAudioSource: String, Codable, Hashable, Sendable {
+    case origin
+    case mirror
+    case r2
+}
+
 /// Device-local download metadata stored in the same SQLite database (outside `syncSchema`) so UI views
 /// can observe synced catalog rows + local download state in one `ValueObservation`.
 struct LocalMedia: FetchableRecord, PersistableRecord, Identifiable, Hashable, Sendable {
@@ -30,6 +36,8 @@ struct LocalMedia: FetchableRecord, PersistableRecord, Identifiable, Hashable, S
     var trueDurationSeconds: Double?
     var localChapters: [MediaChapter]
     var errorMessage: String?
+    var audioSource: LocalAudioSource
+    var audioHash: String?
 
     init(
         mediaId: String,
@@ -46,7 +54,9 @@ struct LocalMedia: FetchableRecord, PersistableRecord, Identifiable, Hashable, S
         measuredLufs: Double? = nil,
         trueDurationSeconds: Double? = nil,
         localChapters: [MediaChapter] = [],
-        errorMessage: String? = nil
+        errorMessage: String? = nil,
+        audioSource: LocalAudioSource? = nil,
+        audioHash: String? = nil
     ) {
         self.mediaId = mediaId
         self.mediaKind = mediaKind
@@ -63,6 +73,8 @@ struct LocalMedia: FetchableRecord, PersistableRecord, Identifiable, Hashable, S
         self.trueDurationSeconds = trueDurationSeconds
         self.localChapters = localChapters
         self.errorMessage = errorMessage
+        self.audioSource = audioSource ?? (mediaKind == .audiobook ? .r2 : .origin)
+        self.audioHash = audioHash
     }
 
     init(row: Row) throws {
@@ -81,6 +93,9 @@ struct LocalMedia: FetchableRecord, PersistableRecord, Identifiable, Hashable, S
         trueDurationSeconds = row["true_duration_seconds"]
         localChapters = (try? row.json("local_chapters")) ?? []
         errorMessage = row["error_message"]
+        let defaultSource: LocalAudioSource = mediaKind == .audiobook ? .r2 : .origin
+        audioSource = (row["audio_source"] as String?).flatMap(LocalAudioSource.init(rawValue:)) ?? defaultSource
+        audioHash = row["audio_hash"]
     }
 
     func encode(to container: inout PersistenceContainer) throws {
@@ -99,6 +114,8 @@ struct LocalMedia: FetchableRecord, PersistableRecord, Identifiable, Hashable, S
         container["true_duration_seconds"] = trueDurationSeconds
         container["local_chapters"] = try RowJSON.text(localChapters)
         container["error_message"] = errorMessage
+        container["audio_source"] = audioSource.rawValue
+        container["audio_hash"] = audioHash
     }
 
     /// Deterministic file path derived from `(mediaKind, mediaId)` under Application Support (excluded from backup).
