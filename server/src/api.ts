@@ -81,7 +81,7 @@ export async function handle<Upgraded = never>(
 
 /** Reports 5xx responses with the response body (up to 4 KB) so upstream 502 causes reach Sentry. */
 async function reportFailure(route: string, response: Response, report: Report): Promise<Response> {
-  if (response.status >= 500) {
+  if (response.status >= 500 && !response.headers.has("X-Quota-Tripped")) {
     const body = (await response.clone().text()).slice(0, 4_000);
     report.captureException(new Error(`${route} answered ${response.status}`), {
       extra: { route, status: response.status, body },

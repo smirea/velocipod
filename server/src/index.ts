@@ -7,6 +7,7 @@ import { schema } from "../../shared/db/schema";
 import { handle } from "./api";
 import { parseConfig } from "./config";
 import { DATA_FILE } from "./data-file";
+import { VELOCIPOD_SERVER_MIGRATION } from "./db";
 import env from "./env";
 import { errorResponse } from "./http";
 import { localBucket } from "./local-bucket";
@@ -22,12 +23,16 @@ if (config.sentry) {
 
 mkdirSync(dirname(DATA_FILE), { recursive: true });
 const driver = bunSqlite(DATA_FILE);
-const space = createSpace(driver, schema, config.space);
+let publishHead: ((head: number) => void) | null = null;
+const space = createSpace(driver, schema, {
+  ...config.space,
+  serverMigration: VELOCIPOD_SERVER_MIGRATION,
+  onHead: (head) => publishHead?.(head),
+});
 space.migrate();
 
 const mediaBucket = localBucket(`${DATA_FILE}.media`);
-const publish = (head: number) => server.publish("live", JSON.stringify({ head }));
-const spaceApi = createSpaceApi({ space, driver, publish, podcasts: handlePodcasts });
+const spaceApi = createSpaceApi({ space, driver, publish: () => {}, podcasts: handlePodcasts });
 
 const server = Bun.serve({
   development: config.environment === "development",
@@ -49,10 +54,7 @@ const server = Bun.serve({
           if (srv.upgrade(req, { headers, data: undefined })) return undefined;
           return errorResponse(400, "Expected a WebSocket upgrade");
         }
-        const before = space.head();
-        const response = await handleSync(space, req);
-        if (space.head() > before) publish(space.head());
-        return response;
+        return handleSync(space, req);
       },
     }),
   websocket: {
@@ -68,6 +70,7 @@ const server = Bun.serve({
     return errorResponse(500, "Internal error");
   },
 });
+publishHead = (head) => server.publish("live", JSON.stringify({ head }));
 
 console.log(
   `Velocipod server running at ${server.url.href} over ${DATA_FILE} (Sentry: ${config.sentry ? config.sentry.environment : "off"})`,

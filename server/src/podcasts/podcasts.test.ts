@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { bunSqlite } from "sync-engine/bun-sqlite";
 import { createSpace } from "sync-engine/core";
 import { schema } from "../../../shared/db/schema";
-import { openDb } from "../db";
+import { openDb, VELOCIPOD_SERVER_MIGRATION } from "../db";
 import { createSpaceApi } from "../space-api";
 import { readFeed, SUMMARY_LIMIT_BYTES } from "./rss";
 import { createPodcastHandler, getPoll } from "./service";
@@ -57,7 +57,7 @@ function chunked(text: string, size: number) {
 
 function harness() {
   const driver = bunSqlite(":memory:");
-  const space = createSpace(driver, schema);
+  const space = createSpace(driver, schema, { serverMigration: VELOCIPOD_SERVER_MIGRATION });
   space.migrate();
   const feeds = new Map<string, { xml: string; etag?: string }>();
   const requests: { url: string; headers: Record<string, string> }[] = [];

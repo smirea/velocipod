@@ -56,7 +56,8 @@
 - `bun run audiobooks import ~/Downloads/audiobooks --env local --only <asin-or-title>` — ingest books into local dev (or `--env prod` for Cloudflare R2 + prod sync space).
 - `./scripts/transcripts.ts ~/Downloads/audiobooks --env local|prod [--only <asin-or-title>] [--jobs 2]` — transcribe books and attach the transcripts. The first run builds FluidAudio into `.data/fluidaudio/<tag>`; transcripts are cached in `.data/transcripts/`, so a re-run (or the other `--env`) only uploads. Transcribe a new book after importing it.
 - `bun run generate` — regenerate `app-ios/Sources/Core/Sync/Generated/SyncSchema.swift`.
-- `bun run lint:ci && bun run typecheck && bun run test && bun run build` — full TypeScript + Wrangler dry-run checks.
+- `bun run lint:ci && bun run db:check && bun run typecheck && bun run test && bun run build` — full TypeScript, SQL query-plan, and Wrangler dry-run checks.
+- Keep all Durable Object SQLite access on `SpaceObject`'s metered `this.driver` / `this.storage`, keep server-only tables/indexes/seeds inside `VELOCIPOD_SERVER_MIGRATION`, keep DO alarms conditional on subscribed feeds, and add any new server hot query to `scripts/db-check.ts`.
 - `bun run secrets:push | secrets:github | secrets:check | env:ios | deploy | testflight` — sync `env-manager` `prod` values to Worker, GitHub Actions, and Release iOS xcconfig, deploy the Worker, or archive & upload a TestFlight build (`--export-only` stops at `app-ios/DerivedData/archive/export/App.ipa`).
 
 # TestFlight

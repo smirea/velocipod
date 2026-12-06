@@ -1,5 +1,5 @@
 import { getTableColumns } from "drizzle-orm";
-import type { ServerWrite, Space, SqlDriver, SqlValue, Values } from "sync-engine/core";
+import type { ServerMigration, ServerWrite, ServerWriter, Space, SqlDriver, SqlValue, Values } from "sync-engine/core";
 import { SYNCED_TABLES, type SyncedTable } from "../../shared/db/schema";
 import { ApiError } from "./http";
 
@@ -35,9 +35,84 @@ export function ensureServerTables(driver: SqlDriver) {
       consecutive_errors INTEGER NOT NULL DEFAULT 0
     )
   `);
+  driver.exec(`
+    CREATE TABLE IF NOT EXISTS _podcast_seed_blobs (
+      podcast_id TEXT PRIMARY KEY,
+      seeds_json TEXT NOT NULL
+    )
+  `);
+  driver.exec(`
+    CREATE TABLE IF NOT EXISTS _podcast_feed_aliases (
+      feed_url TEXT PRIMARY KEY,
+      podcast_id TEXT NOT NULL
+    )
+  `);
   driver.exec("CREATE INDEX IF NOT EXISTS idx_episodes_podcast_id ON episodes(podcast_id)");
   driver.exec("CREATE INDEX IF NOT EXISTS idx_media_state_kind ON media_state(media_kind)");
+  driver.exec("CREATE INDEX IF NOT EXISTS idx_podcasts_feed_url ON podcasts(feed_url)");
+  driver.exec(
+    "CREATE INDEX IF NOT EXISTS idx_podcasts_subscribed ON podcasts(is_subscribed, id) WHERE is_subscribed = 1",
+  );
+  driver.exec("CREATE INDEX IF NOT EXISTS idx_bookmarks_media_id ON bookmarks(media_id)");
 }
+
+/** Seeds singleton defaults once during server migration so fresh installs never clobber synced Queue or settings. */
+function seedDefaultRows(driver: SqlDriver, server: ServerWriter) {
+  const now = new Date().toISOString();
+  if (!driver.exec("SELECT 1 FROM playlists WHERE id = 'queue'").length) {
+    server.put("playlists", "queue", {
+      name: "Queue",
+      kind: "queue",
+      color: "orange",
+      icon: "text.line.first.and.arrowtriangle.forward",
+      sort_order: "manual",
+      position: 0,
+      rules: stableJson({}),
+      item_ids: stableJson([]),
+      created_at: now,
+      updated_at: now,
+    });
+  }
+  if (!driver.exec("SELECT 1 FROM playlists WHERE id = 'smart-recent'").length) {
+    server.put("playlists", "smart-recent", {
+      name: "Recent Episodes",
+      kind: "smart",
+      color: "blue",
+      icon: "clock",
+      sort_order: "newest",
+      position: 1,
+      rules: stableJson({
+        includedPodcastIds: [],
+        excludedPodcastIds: [],
+        priorityPodcastIds: [],
+        includeAudiobooks: false,
+        downloadedOnly: false,
+        unplayedOnly: true,
+      }),
+      item_ids: stableJson([]),
+      created_at: now,
+      updated_at: now,
+    });
+  }
+  if (!driver.exec("SELECT 1 FROM settings WHERE id = 'settings'").length) {
+    server.put("settings", "settings", {
+      playback: stableJson({}),
+      storage: stableJson({}),
+      podcasts: stableJson({}),
+      host: stableJson({}),
+      stats: stableJson({}),
+      updated_at: now,
+    });
+  }
+}
+
+export const VELOCIPOD_SERVER_MIGRATION: ServerMigration = {
+  descriptor: "velocipod-server-v1",
+  apply(driver, server) {
+    ensureServerTables(driver);
+    seedDefaultRows(driver, server);
+  },
+};
 
 export function openDb(space: Space, driver: SqlDriver) {
   const columnsOf = (table: SyncedTable) => Object.entries(getTableColumns(SYNCED_TABLES[table]));

@@ -68,30 +68,6 @@ const archiveItemSchema = z.object({
 });
 const materializeSchema = z.object({ items: z.array(archiveItemSchema).min(1).max(ARCHIVE_LIMIT) });
 
-const initialized = new WeakSet<object>();
-
-/**
- * Server-only, never-synced tables: import seeds wait in `_podcast_seeds` until their feed is first
- * fetched, and `_podcast_feed_aliases` remembers URLs a feed moved away from so re-adding or re-importing
- * the old URL finds the same podcast.
- */
-function ensurePodcastTables(db: Db) {
-  if (initialized.has(db.driver)) return;
-  db.driver.exec(`
-    CREATE TABLE IF NOT EXISTS _podcast_seed_blobs (
-      podcast_id TEXT PRIMARY KEY,
-      seeds_json TEXT NOT NULL
-    )
-  `);
-  db.driver.exec(`
-    CREATE TABLE IF NOT EXISTS _podcast_feed_aliases (
-      feed_url TEXT PRIMARY KEY,
-      podcast_id TEXT NOT NULL
-    )
-  `);
-  initialized.add(db.driver);
-}
-
 async function json<T>(request: Request, schema: z.ZodType<T>): Promise<T> {
   let body: unknown;
   try {
@@ -649,7 +625,6 @@ export function createPodcastHandler(deps: PodcastDeps = {}) {
     db: Db,
     publish: (head: number) => void,
   ): Promise<Response> {
-    ensurePodcastTables(db);
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "");
     const method = request.method;

@@ -4,6 +4,7 @@ import { createSpace, handleSync } from "sync-engine/core";
 import { schema } from "../../shared/db/schema";
 import { handle } from "./api";
 import { DEV_OWNER_TOKEN, parseConfig } from "./config";
+import { VELOCIPOD_SERVER_MIGRATION } from "./db";
 import { localBucket } from "./local-bucket";
 import { mediaRoute } from "./media";
 import { createSpaceApi } from "./space-api";
@@ -12,7 +13,7 @@ const noopReport = { captureMessage: () => {}, captureException: () => {} };
 
 function makeHarness() {
   const driver = bunSqlite(":memory:");
-  const space = createSpace(driver, schema);
+  const space = createSpace(driver, schema, { serverMigration: VELOCIPOD_SERVER_MIGRATION });
   space.migrate();
   const bucket = localBucket(null);
   const config = parseConfig({ APP_ENV: "development" });

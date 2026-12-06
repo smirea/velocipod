@@ -17,6 +17,9 @@ pre-commit:
           - name: test
             glob: "*.{js,mjs,mts,ts,tsx,json}"
             run: unset $(git rev-parse --local-env-vars); bun run test
+          - name: db-check
+            glob: "{server/src/**,shared/db/**,scripts/db-check.ts}"
+            run: bun run db:check
           - name: generated
             run: bun scripts/check-generated.ts
           - name: swift-lint

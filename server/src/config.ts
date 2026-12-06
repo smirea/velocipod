@@ -1,7 +1,12 @@
 import type { SpaceOptions } from "sync-engine/core";
 
 export const REQUIRED_IN_PRODUCTION = ["OWNER_TOKEN", "SENTRY_DSN"] as const;
-export const OPTIONAL_WORKER_SECRETS = ["GITHUB_TOKEN"] as const;
+export const OPTIONAL_WORKER_SECRETS = [
+  "GITHUB_TOKEN",
+  "QUOTA_REVIEW_WEBHOOK_URL",
+  "QUOTA_REVIEW_HMAC_SECRET",
+  "QUOTA_TRIP_SECRET",
+] as const;
 
 export const DEV_OWNER_TOKEN = "insecure-local-dev-owner-token";
 
@@ -28,6 +33,8 @@ export type Config = {
   ownerToken: string;
   sentry: SentryTarget | null;
   githubToken: string | null;
+  quotaWebhook: { url: string; secret: string } | null;
+  quotaTripSecret: string | null;
   space: SpaceOptions;
 };
 
@@ -62,11 +69,20 @@ export function parseConfig(settings: Settings): Config {
       throw new Error(`${name} must be a non-negative integer`);
     space[SPACE_SETTINGS[name]] = value;
   }
+  const webhookUrl = read("QUOTA_REVIEW_WEBHOOK_URL");
+  const webhookSecret = read("QUOTA_REVIEW_HMAC_SECRET");
+  if ((webhookUrl && !webhookSecret) || (!webhookUrl && webhookSecret)) {
+    throw new Error(
+      "QUOTA_REVIEW_WEBHOOK_URL and QUOTA_REVIEW_HMAC_SECRET must either both be set or both be unset",
+    );
+  }
   return {
     environment,
     ownerToken: read("OWNER_TOKEN") ?? DEV_OWNER_TOKEN,
     sentry: environment === "production" && dsn ? { dsn, environment } : null,
     githubToken: read("GITHUB_TOKEN") ?? null,
+    quotaWebhook: webhookUrl && webhookSecret ? { url: webhookUrl, secret: webhookSecret } : null,
+    quotaTripSecret: read("QUOTA_TRIP_SECRET") ?? null,
     space,
   };
 }
