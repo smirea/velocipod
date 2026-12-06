@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { planHostArchive } from "./storage";
+import { planHostArchive, planPendingMirrorSync } from "./storage";
 import {
   DEFAULT_HOST_SETTINGS,
   DEFAULT_PODCAST_SETTINGS,
@@ -152,5 +152,20 @@ describe("planHostArchive", () => {
     });
 
     expect(plan.toProcess).toEqual([]);
+  });
+
+  test("marks queued tail episodes pending and clears stale pending rows that leave the plan", () => {
+    const mirrors = new Map<string, EpisodeMirrorRecord>([
+      ["ep-2", { ...readyMirror("ep-2", 0), status: "pending", processedAt: null }],
+      ["ep-stale-fresh", { ...readyMirror("ep-stale-fresh", 0), status: "pending", processedAt: null }],
+      ["ep-stale-evicted", { ...readyMirror("ep-stale-evicted", 0), status: "pending", processedAt: "2026-12-01T00:00:00Z" }],
+      ["ep-3", { ...readyMirror("ep-3", 0), status: "failed", error: "Timeout", processedAt: null }],
+    ]);
+
+    const sync = planPendingMirrorSync(["ep-1", "ep-2", "ep-3"], null, mirrors);
+
+    expect(sync.toMarkPending).toEqual(["ep-3"]);
+    expect(sync.toDeletePending).toEqual(["ep-stale-fresh"]);
+    expect(sync.toEvictPending).toEqual(["ep-stale-evicted"]);
   });
 });

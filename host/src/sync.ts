@@ -236,6 +236,11 @@ export class HostSyncStore {
     this.client.markDirty();
   }
 
+  deleteMirror(id: string): void {
+    this.driver.exec("DELETE FROM episode_mirrors WHERE id = ?", [id]);
+    this.client.markDirty();
+  }
+
   /**
    * Publishes `host_status` only when a meaningful field changed (or `force` is true), keeping DO sync writes minimal
    * when the host is idle.

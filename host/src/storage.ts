@@ -420,3 +420,44 @@ export function planHostArchive(input: HostArchivePlanInput): HostArchivePlan {
     effectiveCapBytes: Number.isFinite(effectiveCap) ? effectiveCap : null,
   };
 }
+
+export type PendingMirrorSyncPlan = {
+  /** Episode IDs waiting behind the active job that should be published as `status: "pending"`. */
+  toMarkPending: string[];
+  /** Stale `pending` mirror IDs that left the plan with no prior metadata and can be removed. */
+  toDeletePending: string[];
+  /** Stale `pending` mirror IDs that had prior archived metadata and should revert to `evicted`. */
+  toEvictPending: string[];
+};
+
+export function planPendingMirrorSync(
+  planToProcess: string[],
+  processingEpisodeId: string | null,
+  mirrors: Map<string, EpisodeMirrorRecord>,
+): PendingMirrorSyncPlan {
+  const queuedSet = new Set(planToProcess);
+  const nextActiveId = processingEpisodeId ?? planToProcess[0] ?? null;
+  const toMarkPending: string[] = [];
+  for (const id of planToProcess) {
+    if (id === nextActiveId) continue;
+    const existing = mirrors.get(id);
+    if (existing?.status === "pending" || existing?.status === "processing" || existing?.status === "ready") {
+      continue;
+    }
+    toMarkPending.push(id);
+  }
+
+  const toDeletePending: string[] = [];
+  const toEvictPending: string[] = [];
+  for (const mirror of mirrors.values()) {
+    if (mirror.status !== "pending") continue;
+    if (queuedSet.has(mirror.id) || mirror.id === processingEpisodeId) continue;
+    if (!mirror.processedAt && mirror.audioSizeBytes === 0) {
+      toDeletePending.push(mirror.id);
+    } else {
+      toEvictPending.push(mirror.id);
+    }
+  }
+
+  return { toMarkPending, toDeletePending, toEvictPending };
+}
