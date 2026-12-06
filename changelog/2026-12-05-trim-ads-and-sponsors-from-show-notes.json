@@ -1,0 +1,10 @@
+{
+	"title": "Trim ads and sponsors from show notes and parse URLs into links",
+	"description": "Moves podcast sponsor and promo blocks into a collapsed Sponsors & Ads section below the description and makes URLs and emails clickable.",
+	"tasks": [
+		{
+			"id": "dd70de1a-c2fa-412f-b87b-891e345bc90c",
+			"title": "1 TRIGGERnometry Feedback: trim ads and parse urls into links"
+		}
+	]
+}

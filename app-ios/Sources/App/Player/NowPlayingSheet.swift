@@ -279,8 +279,7 @@ struct NowPlayingSheet: View {
     // MARK: - Info & PDF Pane
 
     private func infoPane(item: PlayableItem) -> some View {
-        let readableNotes = Formatters.showNotes(item.summary)
-        return ScrollView {
+        ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(item.title).font(AppFont.sectionTitle)
@@ -306,11 +305,14 @@ struct NowPlayingSheet: View {
                     }
                 }
 
-                if !readableNotes.isEmpty {
-                    Text(readableNotes)
-                        .font(.body)
-                        .foregroundStyle(Theme.textPrimary)
-                        .textSelection(.enabled)
+                if !item.summary.isEmpty {
+                    ShowNotesView(
+                        raw: item.summary,
+                        trimSponsors: item.mediaKind == .episode,
+                        sponsorHints: item.mediaKind == .episode ? ShowNotesParser.sponsorHints(from: item.skipSegments) : [],
+                        font: .body,
+                        accent: item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent
+                    )
                 }
             }
             .padding(Theme.margin)
