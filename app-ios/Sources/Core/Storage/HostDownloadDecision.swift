@@ -104,6 +104,12 @@ enum HostMirrorUpgradeAction: Equatable, Sendable {
     case redownloadFromMirror(mediaId: String, url: String)
 }
 
+struct HostProcessRequest: Equatable, Hashable, Sendable {
+    let requestedAt: Date
+    let baselineMirrorUpdatedAt: Date
+    let baselineHostUpdatedAt: Date
+}
+
 enum HostPendingEpisodeStatus: Equatable, Hashable, Sendable {
     case upgrading
     case processingOnHost
@@ -159,6 +165,7 @@ struct HostPendingEpisodeInput: Equatable, Hashable, Sendable {
     let showTitle: String
     let publishedAt: Date
     let isSubscribedShow: Bool
+    let allowsCellular: Bool
     let isDownloadedLocally: Bool
     let localAudioSource: LocalAudioSource?
     let localAudioHash: String?
@@ -170,8 +177,45 @@ struct HostPendingEpisodeInput: Equatable, Hashable, Sendable {
     let mirrorError: String?
     let mirrorUpdatedAt: Date?
 
+    init(
+        id: String,
+        title: String,
+        showTitle: String,
+        publishedAt: Date,
+        isSubscribedShow: Bool,
+        allowsCellular: Bool = false,
+        isDownloadedLocally: Bool,
+        localAudioSource: LocalAudioSource?,
+        localAudioHash: String?,
+        isInProgress: Bool,
+        isFinished: Bool,
+        isArchived: Bool,
+        mirrorStatus: MirrorStatus?,
+        mirrorAudioHash: String?,
+        mirrorError: String?,
+        mirrorUpdatedAt: Date?
+    ) {
+        self.id = id
+        self.title = title
+        self.showTitle = showTitle
+        self.publishedAt = publishedAt
+        self.isSubscribedShow = isSubscribedShow
+        self.allowsCellular = allowsCellular
+        self.isDownloadedLocally = isDownloadedLocally
+        self.localAudioSource = localAudioSource
+        self.localAudioHash = localAudioHash
+        self.isInProgress = isInProgress
+        self.isFinished = isFinished
+        self.isArchived = isArchived
+        self.mirrorStatus = mirrorStatus
+        self.mirrorAudioHash = mirrorAudioHash
+        self.mirrorError = mirrorError
+        self.mirrorUpdatedAt = mirrorUpdatedAt
+    }
+
     /// Observes only episodes that are actively processing, queued, failed, or downloaded from RSS with ads.
     static let candidates = DatabaseQuery<[HostPendingEpisodeInput]>([]) { db in
+        let settings = try AppSettings.fetchOne(db, key: AppSettings.rowID) ?? AppSettings()
         let hostProcessingId = try String.fetchOne(
             db,
             sql: "SELECT processing_episode_id FROM host_status WHERE id = ?",
@@ -226,6 +270,7 @@ struct HostPendingEpisodeInput: Equatable, Hashable, Sendable {
                 showTitle: podcast?.title ?? "Podcast",
                 publishedAt: ep.publishedAt,
                 isSubscribedShow: podcast?.isSubscribed ?? false,
+                allowsCellular: settings.allowsCellular(podcast: podcast, state: state),
                 isDownloadedLocally: local?.mediaKind == .episode && local?.state == .downloaded,
                 localAudioSource: local?.audioSource,
                 localAudioHash: local?.audioHash,
@@ -460,7 +505,51 @@ enum HostDownloadDecision {
     /// Grace window for background auto-downloads so a brand-new episode lets the Mac finish transcribing before
     /// falling back to the RSS enclosure. Never delays explicit Play or Download taps.
     static let freshEpisodeGraceSeconds: TimeInterval = 15 * 60
+    /// How long an accepted `/process` request stays optimistically "Queued on Mac" while the host remains idle
+    /// without publishing a mirror row (e.g. if the host's drive cap excluded the episode).
+    static let unconfirmedIdleRequestExpirySeconds: TimeInterval = 15
     static let transcriptKeyPrefix = "host:episode/"
+
+    static func isHostRequestLive(
+        _ request: HostProcessRequest,
+        mirrorStatus: MirrorStatus?,
+        mirrorUpdatedAt: Date?,
+        host: HostStatus?,
+        now: Date = .now
+    ) -> Bool {
+        let hostIsIdle = host.map { $0.queueDepth == 0 && ($0.processingEpisodeId ?? "").isEmpty } ?? true
+        switch mirrorStatus {
+        case .ready, .processing:
+            return false
+        case .pending:
+            return true
+        case .failed, .evicted:
+            if (mirrorUpdatedAt ?? .distantPast) > request.baselineMirrorUpdatedAt {
+                return false
+            }
+        case nil:
+            break
+        }
+        if hostIsIdle {
+            if let host, host.updatedAt > request.baselineHostUpdatedAt {
+                return false
+            }
+            if now.timeIntervalSince(request.requestedAt) >= unconfirmedIdleRequestExpirySeconds {
+                return false
+            }
+        }
+        return true
+    }
+
+    static func canRedownloadMirrorUpgrade(
+        onWiFi: Bool,
+        allowCellularOverride: Bool,
+        settings: AppSettings,
+        podcast: Podcast?,
+        state: MediaState?
+    ) -> Bool {
+        onWiFi || allowCellularOverride || settings.allowsCellular(podcast: podcast, state: state)
+    }
 
     static func mirrorAudioURL(endpoint: String, episodeId: String) -> String {
         let base = endpoint.hasSuffix("/") ? String(endpoint.dropLast()) : endpoint
@@ -672,8 +761,9 @@ enum HostDownloadDecision {
         onWiFi: Bool,
         adSkippingEnabled: Bool,
         upgradingIds: Set<String> = [],
-        requestedMirrors: [String: Date] = [:],
-        isCheckingHost: Bool = false
+        requestedMirrors: [String: HostProcessRequest] = [:],
+        isCheckingHost: Bool = false,
+        now: Date = .now
     ) -> [HostPendingEpisode] {
         guard adSkippingEnabled, let host, !host.endpointUrl.isEmpty else {
             return []
@@ -688,15 +778,14 @@ enum HostDownloadDecision {
             let isLocalFallback = !isDone && item.isDownloadedLocally && item.localAudioSource == .origin
             let isUpgrading = upgradingIds.contains(item.id)
             let isQueuedMirror = !isDone && item.mirrorStatus == .pending
-            let hasLiveRequest: Bool = if !isDone, let baseline = requestedMirrors[item.id] {
-                switch item.mirrorStatus {
-                case .ready, .processing:
-                    false
-                case .failed:
-                    (item.mirrorUpdatedAt ?? .distantPast) <= baseline
-                case nil, .pending, .evicted:
-                    true
-                }
+            let hasLiveRequest: Bool = if !isDone, let request = requestedMirrors[item.id] {
+                isHostRequestLive(
+                    request,
+                    mirrorStatus: item.mirrorStatus,
+                    mirrorUpdatedAt: item.mirrorUpdatedAt,
+                    host: host,
+                    now: now
+                )
             } else {
                 false
             }
@@ -728,7 +817,7 @@ enum HostDownloadDecision {
                     status = .waitingForDrive(driveName)
                 } else if !hostReachable {
                     status = .waitingForHost(hostName)
-                } else if !onWiFi {
+                } else if !onWiFi, !item.allowsCellular {
                     status = .waitingForWiFi
                 } else {
                     status = .readyToUpgrade

@@ -406,9 +406,10 @@ struct HostDownloadDecisionTests {
             adSkippingEnabled: true,
             upgradingIds: ["ep-upgrading"],
             requestedMirrors: [
-                "ep-failed-retried": t1,
-                "ep-failed-again": t1,
-            ]
+                "ep-failed-retried": HostProcessRequest(requestedAt: now, baselineMirrorUpdatedAt: t1, baselineHostUpdatedAt: t1),
+                "ep-failed-again": HostProcessRequest(requestedAt: now, baselineMirrorUpdatedAt: t1, baselineHostUpdatedAt: t1),
+            ],
+            now: now
         )
 
         #expect(resolved.map(\.id) == [
@@ -427,6 +428,74 @@ struct HostDownloadDecisionTests {
             .waitingForWiFi,
             .keptInProgress,
         ])
+    }
+
+    @Test("Automatic mirror upgrades honor per-show and per-episode cellular overrides while manual upgrades override them")
+    func mirrorUpgradesHonorCellularOverrides() {
+        var globalCellular = AppSettings()
+        globalCellular.storage.allowCellularDownloads = true
+        var wifiOnlyShow = Podcast(id: "show-wifi", feedUrl: "https://a.test/feed", title: "WiFi Only")
+        wifiOnlyShow.overrides.cellularOverride = .wifiOnly
+        let episodeAllow = MediaState(id: "ep-1", mediaKind: .episode, overrides: MediaOverrides(cellularOverride: .allow))
+
+        #expect(!HostDownloadDecision.canRedownloadMirrorUpgrade(
+            onWiFi: false,
+            allowCellularOverride: false,
+            settings: globalCellular,
+            podcast: wifiOnlyShow,
+            state: nil
+        ))
+        #expect(HostDownloadDecision.canRedownloadMirrorUpgrade(
+            onWiFi: false,
+            allowCellularOverride: false,
+            settings: globalCellular,
+            podcast: wifiOnlyShow,
+            state: episodeAllow
+        ))
+        #expect(HostDownloadDecision.canRedownloadMirrorUpgrade(
+            onWiFi: false,
+            allowCellularOverride: true,
+            settings: globalCellular,
+            podcast: wifiOnlyShow,
+            state: nil
+        ))
+        #expect(HostDownloadDecision.canRedownloadMirrorUpgrade(
+            onWiFi: true,
+            allowCellularOverride: false,
+            settings: globalCellular,
+            podcast: wifiOnlyShow,
+            state: nil
+        ))
+    }
+
+    @Test("Accepted host processing requests expire once evicted after request or once an idle host leaves them unqueued")
+    func hostRequestsExpireWhenDroppedOrIdle() {
+        let t0 = now.addingTimeInterval(-60)
+        let t1 = now.addingTimeInterval(-30)
+        let t2 = now.addingTimeInterval(-10)
+        let request = HostProcessRequest(requestedAt: t1, baselineMirrorUpdatedAt: t0, baselineHostUpdatedAt: t0)
+
+        var idleSameStamp = makeHost()
+        idleSameStamp.updatedAt = t0
+        var idleNewerStamp = makeHost()
+        idleNewerStamp.updatedAt = t2
+        var busyHost = makeHost()
+        busyHost.queueDepth = 2
+        busyHost.processingEpisodeId = "other-ep"
+        busyHost.updatedAt = t2
+
+        // While host is busy on another episode, an unconfirmed request stays live.
+        #expect(HostDownloadDecision.isHostRequestLive(request, mirrorStatus: nil, mirrorUpdatedAt: nil, host: busyHost, now: now))
+
+        // If the host evicts the mirror after our request, it expires immediately even if busy.
+        #expect(!HostDownloadDecision.isHostRequestLive(request, mirrorStatus: .evicted, mirrorUpdatedAt: t2, host: busyHost, now: now))
+
+        // If the host publishes an idle status after our request without picking it up, it expires immediately.
+        #expect(!HostDownloadDecision.isHostRequestLive(request, mirrorStatus: nil, mirrorUpdatedAt: nil, host: idleNewerStamp, now: t2))
+
+        // If the host stays idle with unchanged host_status, the request stays live briefly then expires past the grace window.
+        #expect(HostDownloadDecision.isHostRequestLive(request, mirrorStatus: nil, mirrorUpdatedAt: nil, host: idleSameStamp, now: t1.addingTimeInterval(5)))
+        #expect(!HostDownloadDecision.isHostRequestLive(request, mirrorStatus: nil, mirrorUpdatedAt: nil, host: idleSameStamp, now: t1.addingTimeInterval(20)))
     }
 
     @MainActor
