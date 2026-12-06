@@ -68,12 +68,23 @@ extension ShowNotesParser {
                 continue
             }
 
-            let tags = classifySequence(lineBlocks, hints: hints)
+            let classified = classifySequence(lineBlocks, hints: hints)
+            let tags = classified.tags
             if tags.allSatisfy({ $0 == tags[0] }) {
-                result.append(block)
+                if tags[0] {
+                    result.append(Block(
+                        kind: block.kind,
+                        spans: block.spans,
+                        preclassifiedSponsor: true,
+                        opensSponsorSection: classified.endedInSponsorSection
+                    ))
+                } else {
+                    result.append(block)
+                }
                 continue
             }
 
+            var groups: [(kind: BlockKind, lines: [[Span]], isSponsor: Bool)] = []
             var groupLines: [[Span]] = [lines[0]]
             var groupKind = block.kind
             var groupTag = tags[0]
@@ -81,19 +92,29 @@ extension ShowNotesParser {
                 if tags[idx] == groupTag {
                     groupLines.append(lines[idx])
                 } else {
-                    result.append(Block(kind: groupKind, spans: joinLines(groupLines)))
+                    groups.append((groupKind, groupLines, groupTag))
                     groupLines = [lines[idx]]
                     groupKind = .paragraph
                     groupTag = tags[idx]
                 }
             }
-            result.append(Block(kind: groupKind, spans: joinLines(groupLines)))
+            groups.append((groupKind, groupLines, groupTag))
+
+            for (groupIdx, group) in groups.enumerated() {
+                let isLast = groupIdx == groups.count - 1
+                result.append(Block(
+                    kind: group.kind,
+                    spans: joinLines(group.lines),
+                    preclassifiedSponsor: group.isSponsor,
+                    opensSponsorSection: group.isSponsor && isLast && classified.endedInSponsorSection
+                ))
+            }
         }
         return result
     }
 
     static func partitionBlocks(_ blocks: [Block], hints: [String]) -> (description: [Block], sponsors: [Block]) {
-        let isSponsor = classifySequence(blocks, hints: hints)
+        let isSponsor = classifySequence(blocks, hints: hints).tags
         var description: [Block] = []
         var sponsors: [Block] = []
         for (block, sponsor) in zip(blocks, isSponsor) {
@@ -118,7 +139,10 @@ extension ShowNotesParser {
         return out
     }
 
-    private static func classifySequence(_ blocks: [Block], hints: [String]) -> [Bool] {
+    private static func classifySequence(
+        _ blocks: [Block],
+        hints: [String]
+    ) -> (tags: [Bool], endedInSponsorSection: Bool) {
         var result = Array(repeating: false, count: blocks.count)
         var inSponsorSection = false
         var consumedListItems = false
@@ -131,6 +155,16 @@ extension ShowNotesParser {
                 inSponsorSection = false
                 consumedListItems = false
                 consumedBullets = false
+                idx += 1
+                continue
+            }
+
+            if block.preclassifiedSponsor {
+                result[idx] = true
+                inSponsorSection = block.opensSponsorSection
+                consumedListItems = false
+                let lastLine = block.plainText.split(separator: "\n", omittingEmptySubsequences: false).last.map(String.init) ?? ""
+                consumedBullets = block.opensSponsorSection && startsWithBulletPrefix(lastLine)
                 idx += 1
                 continue
             }
@@ -211,7 +245,7 @@ extension ShowNotesParser {
             idx += 1
         }
 
-        return result
+        return (result, inSponsorSection)
     }
 
     private static func blockHasLink(_ block: Block) -> Bool {

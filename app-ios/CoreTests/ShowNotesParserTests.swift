@@ -140,6 +140,29 @@ struct ShowNotesParserTests {
         #expect(chapters.map(\.title) == ["Intro", "Concurrency"])
     }
 
+    @Test("Single-newline sponsor headers and items inside one paragraph still move to sponsors while following prose stays in the description")
+    func singleNewlineSponsorParagraph() throws {
+        let html = """
+        <p>An overview of Roman fiscal policy.</p>
+        <p>Sponsors:<br><a href="https://acme.com">Acme</a><br><a href="https://beta.com">Beta</a></p>
+        """
+        let parsed = ShowNotesParser.parse(html)
+        #expect(parsed.descriptionText == "An overview of Roman fiscal policy.")
+        let sponsors = try #require(parsed.sponsors)
+        let sponsorsText = try #require(parsed.sponsorsText)
+        #expect(sponsorsText == "Sponsors:\nAcme\nBeta")
+        #expect(links(in: sponsors).contains { $0.text == "Acme" && $0.url == "https://acme.com" })
+        #expect(links(in: sponsors).contains { $0.text == "Beta" && $0.url == "https://beta.com" })
+
+        let mixed = """
+        <p>Sponsors:<br>- Acme https://acme.com<br>Read our companion article at <a href="https://example.org/rome">example.org/rome</a>.</p>
+        """
+        let parsedMixed = ShowNotesParser.parse(mixed)
+        #expect(parsedMixed.descriptionText == "Read our companion article at example.org/rome.")
+        let mixedSponsors = try #require(parsedMixed.sponsorsText)
+        #expect(mixedSponsors == "Sponsors:\n- Acme https://acme.com")
+    }
+
     @Test("Single-newline ad-network disclosures split off from prose without dropping the episode paragraph")
     func singleNewlineDisclosures() throws {
         let raw = """

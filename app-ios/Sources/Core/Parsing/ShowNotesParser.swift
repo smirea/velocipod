@@ -35,6 +35,8 @@ enum ShowNotesParser {
     struct Block: Hashable, Sendable {
         var kind: BlockKind
         var spans: [Span]
+        var preclassifiedSponsor: Bool = false
+        var opensSponsorSection: Bool = false
 
         var plainText: String {
             spans.map(\.text).joined()
