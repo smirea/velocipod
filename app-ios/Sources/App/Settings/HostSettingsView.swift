@@ -1,53 +1,5 @@
 import Feedback
-import GRDB
 import SwiftUI
-
-private struct FallbackEpisodeRowItem: Identifiable, Hashable, Sendable {
-    let id: String
-    let title: String
-    let showTitle: String
-    let isInProgress: Bool
-    let mirrorStatus: MirrorStatus?
-    let mirrorError: String?
-
-    static let active = DatabaseQuery<[FallbackEpisodeRowItem]>([]) { db in
-        let ids = try String.fetchAll(db, sql: """
-            SELECT lm.media_id FROM local_media lm
-            LEFT JOIN media_state ms ON ms.id = lm.media_id
-            WHERE lm.media_kind = 'episode'
-              AND lm.state = 'downloaded'
-              AND lm.audio_source = 'origin'
-              AND coalesce(ms.is_finished, 0) = 0
-              AND coalesce(ms.is_archived, 0) = 0
-        """)
-        guard !ids.isEmpty else { return [] }
-        let episodes = try Episode.fetchAll(db, keys: ids)
-        let podcasts = Dictionary(
-            try Podcast.fetchAll(db, keys: Set(episodes.map(\.podcastId))).map { ($0.id, $0) },
-            uniquingKeysWith: { a, _ in a }
-        )
-        let states = Dictionary(
-            try MediaState.fetchAll(db, keys: ids).map { ($0.id, $0) },
-            uniquingKeysWith: { a, _ in a }
-        )
-        let mirrors = Dictionary(
-            try EpisodeMirror.fetchAll(db, keys: ids).map { ($0.id, $0) },
-            uniquingKeysWith: { a, _ in a }
-        )
-        return episodes
-            .sorted { $0.publishedAt > $1.publishedAt }
-            .map { ep in
-                FallbackEpisodeRowItem(
-                    id: ep.id,
-                    title: ep.title,
-                    showTitle: podcasts[ep.podcastId]?.title ?? "Podcast",
-                    isInProgress: states[ep.id]?.isInProgress ?? false,
-                    mirrorStatus: mirrors[ep.id]?.status,
-                    mirrorError: mirrors[ep.id]?.error
-                )
-            }
-    }
-}
 
 struct HostSettingsView: View {
     let downloadCenter: DownloadCenter
@@ -55,6 +7,7 @@ struct HostSettingsView: View {
     @Environment(LocalStore.self) private var store
     @Observe(AppSettings.current, async: true) private var settings
     @Observe(HostNoticeSnapshot.current, async: true) private var noticeSnapshot
+    @Observe(HostPendingEpisodeInput.candidates, async: true) private var pendingInputs
 
     @State private var isChecking = false
     @State private var isRefreshingModels = false
@@ -73,22 +26,41 @@ struct HostSettingsView: View {
             hostReachable: downloadCenter.hostReachable,
             lastHostError: downloadCenter.lastHostError
         )
+        let pendingEpisodes = HostDownloadDecision.pendingEpisodes(
+            inputs: pendingInputs,
+            host: host,
+            hostReachable: downloadCenter.hostReachable,
+            onWiFi: downloadCenter.onWiFi,
+            adSkippingEnabled: settings.host.adSkippingEnabled,
+            upgradingIds: downloadCenter.upgradingEpisodeIds,
+            requestedMirrors: downloadCenter.requestedHostMirrors,
+            isCheckingHost: isChecking || downloadCenter.isCheckingHost
+        )
+        let readyFallbackIds = pendingEpisodes
+            .filter { $0.isLocalFallback && $0.status == .readyToUpgrade }
+            .map(\.id)
 
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 statusCard(host: host, notice: notice)
+                if !pendingEpisodes.isEmpty {
+                    PendingEpisodesSection(
+                        episodes: pendingEpisodes,
+                        isWorking: downloadCenter.isUpgradingMirrors || isChecking,
+                        canRetry: downloadCenter.hostReachable && (host?.driveMounted ?? false),
+                        onUpgrade: { retryFailed in
+                            checkAndUpgrade(retryFailed: retryFailed)
+                        },
+                        onRetryEpisode: { episodeId in
+                            retryEpisode(episodeId)
+                        }
+                    )
+                }
                 if let host, !host.endpointUrl.isEmpty {
                     driveCard(host: host)
                 }
                 capCard
                 adRemovalCard(host: host)
-                if !notice.fallbackEpisodeIds.isEmpty {
-                    FallbackEpisodesSection(
-                        isUpgrading: downloadCenter.isUpgradingMirrors || isChecking
-                    ) {
-                        checkAndUpgrade()
-                    }
-                }
             }
             .padding(.horizontal, Theme.margin)
             .padding(.bottom, 32)
@@ -98,7 +70,7 @@ struct HostSettingsView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Check Now", systemImage: "arrow.triangle.2.circlepath") {
-                    checkAndUpgrade()
+                    checkAndUpgrade(retryFailed: false)
                 }
                 .disabled(isChecking)
                 .symbolEffect(.rotate, isActive: isChecking)
@@ -106,17 +78,35 @@ struct HostSettingsView: View {
         }
         .task {
             _ = await downloadCenter.checkHostStatus(force: true)
+            await downloadCenter.syncHostMirrors(forceRequest: false)
+        }
+        .onChange(of: readyFallbackIds) { _, ids in
+            guard !ids.isEmpty else { return }
+            Task {
+                await downloadCenter.syncHostMirrors(forceRequest: false)
+            }
         }
         .feedback(self)
     }
 
-    private func checkAndUpgrade() {
+    private func checkAndUpgrade(retryFailed: Bool) {
         guard !isChecking else { return }
         isChecking = true
         Task {
             _ = await downloadCenter.checkHostStatus(force: true)
+            await downloadCenter.syncHostMirrors(
+                forceRequest: true,
+                retryFailed: retryFailed,
+                allowCellularUpgrade: true
+            )
             await downloadCenter.runStorageMaintenance()
             isChecking = false
+        }
+    }
+
+    private func retryEpisode(_ episodeId: String) {
+        Task {
+            await downloadCenter.retryHostProcessing(episodeId: episodeId)
         }
     }
 
@@ -178,13 +168,14 @@ struct HostSettingsView: View {
 
                 LabeledContent("Activity") {
                     if host.processingEpisodeId != nil {
-                        Text(host.queueDepth > 1 ? "Processing · \(host.queueDepth) queued" : "Processing 1 episode")
+                        let waiting = max(0, host.queueDepth - 1)
+                        Text(waiting > 0 ? "Processing · \(waiting) queued" : "Processing 1 episode")
                             .font(AppFont.rowDetail)
-                            .foregroundStyle(Theme.accent)
+                            .foregroundStyle(Theme.adSkip)
                     } else if host.queueDepth > 0 {
                         Text("\(host.queueDepth) queued")
                             .font(AppFont.rowDetail)
-                            .foregroundStyle(Theme.accent)
+                            .foregroundStyle(Theme.adSkip)
                     } else {
                         Text("Idle · \(host.archiveEpisodeCount) archived")
                             .font(AppFont.rowDetail)
@@ -489,62 +480,178 @@ struct HostSettingsView: View {
     }
 }
 
-private struct FallbackEpisodesSection: View {
-    let isUpgrading: Bool
-    let onUpgrade: () -> Void
-    @Observe(FallbackEpisodeRowItem.active) private var episodes
+private struct PendingEpisodesSection: View {
+    let episodes: [HostPendingEpisode]
+    let isWorking: Bool
+    let canRetry: Bool
+    let onUpgrade: (Bool) -> Void
+    let onRetryEpisode: (String) -> Void
+
+    private var hasActionableUpgrade: Bool {
+        episodes.contains { $0.status.isActionableUpgrade }
+    }
+
+    private var hasFailed: Bool {
+        episodes.contains { $0.status.isFailed }
+    }
+
+    private var footerText: String? {
+        let fallbacks = episodes.filter(\.isLocalFallback)
+        guard !fallbacks.isEmpty else { return nil }
+        if fallbacks.allSatisfy({ $0.status == .keptInProgress }) {
+            return "In-progress episodes with dynamically inserted ads are kept as downloaded so your playback position stays exact."
+        }
+        return "Unstarted episodes upgrade automatically once your Home Server finishes processing on Wi-Fi."
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Downloaded With Ads")
-                    .font(AppFont.sectionTitle)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button(isUpgrading ? "Checking…" : "Upgrade Now") {
-                    onUpgrade()
+            HStack(alignment: .firstTextBaseline) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("Pending Episodes")
+                        .font(AppFont.sectionTitle)
+                    Text("\(episodes.count)")
+                        .font(AppFont.chip)
+                        .foregroundStyle(Theme.textSecondary)
                 }
-                .font(AppFont.chip)
-                .disabled(isUpgrading)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
+                Spacer()
+                if hasActionableUpgrade {
+                    Button(isWorking ? "Checking…" : "Upgrade Now") {
+                        onUpgrade(hasFailed)
+                    }
+                    .font(AppFont.chip)
+                    .disabled(isWorking)
+                } else if hasFailed, canRetry {
+                    Button(isWorking ? "Retrying…" : "Retry Failed") {
+                        onUpgrade(true)
+                    }
+                    .font(AppFont.chip)
+                    .disabled(isWorking)
+                }
             }
 
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 0) {
                 ForEach(episodes) { ep in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(ep.title)
-                            .font(AppFont.rowTitle)
-                            .lineLimit(1)
-                        Text(subtitle(for: ep))
-                            .font(AppFont.rowDetail)
-                            .foregroundStyle(ep.mirrorStatus == .failed ? Theme.warning : Theme.textSecondary)
-                            .lineLimit(2)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityElement(children: .combine)
-                    .feedback("FallbackEpisodeRow", data: ep.title)
+                    PendingEpisodeRow(
+                        episode: ep,
+                        canRetry: canRetry,
+                        onRetry: { onRetryEpisode(ep.id) }
+                    )
                 }
             }
-            .padding(14)
+            .padding(.vertical, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.surface, in: .rect(cornerRadius: Theme.cornerRadius))
 
-            Text("Unstarted episodes upgrade automatically once your Home Server finishes processing and is reachable on Wi-Fi.")
-                .font(AppFont.rowDetail)
-                .foregroundStyle(Theme.textSecondary)
-                .padding(.horizontal, 4)
+            if let footerText {
+                Text(footerText)
+                    .font(AppFont.rowDetail)
+                    .foregroundStyle(Theme.textSecondary)
+                    .padding(.horizontal, 4)
+            }
         }
-        .feedback(self)
+        .feedback("PendingEpisodesSection", data: (count: episodes.count, isWorking: isWorking))
+    }
+}
+
+private struct PendingEpisodeRow: View {
+    let episode: HostPendingEpisode
+    let canRetry: Bool
+    let onRetry: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            statusIndicator
+                .frame(width: 18, alignment: .center)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(episode.title)
+                    .font(AppFont.rowTitle)
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1)
+                Text(episode.showTitle)
+                    .font(AppFont.rowDetail)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                Text(episode.statusLabel)
+                    .font(AppFont.rowDetail)
+                    .foregroundStyle(statusColor)
+                    .lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+
+            if episode.status.isFailed, canRetry {
+                Button("Retry", systemImage: "arrow.clockwise") {
+                    onRetry()
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .controlSize(.small)
+                .accessibilityLabel("Retry processing \(episode.title)")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .feedback("PendingEpisodeRow", data: (title: episode.title, show: episode.showTitle, status: episode.statusLabel))
     }
 
-    private func subtitle(for ep: FallbackEpisodeRowItem) -> String {
-        if ep.isInProgress {
-            return "\(ep.showTitle) · In progress (kept to protect your place)"
+    @ViewBuilder
+    private var statusIndicator: some View {
+        switch episode.status {
+        case .upgrading:
+            ProgressView()
+                .controlSize(.mini)
+                .tint(Theme.voiceBoost)
+        case .processingOnHost:
+            ProgressView()
+                .controlSize(.mini)
+                .tint(Theme.adSkip)
+        case .requestingHost:
+            ProgressView()
+                .controlSize(.mini)
+                .tint(Theme.accent)
+        case .readyToUpgrade:
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.footnote)
+                .foregroundStyle(Theme.success)
+        case .queuedOnHost:
+            Image(systemName: "clock")
+                .font(.footnote)
+                .foregroundStyle(Theme.adSkip)
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.footnote)
+                .foregroundStyle(Theme.destructive)
+        case .waitingForDrive, .waitingForHost, .awaitingHostRequest:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.footnote)
+                .foregroundStyle(Theme.warning)
+        case .waitingForWiFi:
+            Image(systemName: "wifi.slash")
+                .font(.footnote)
+                .foregroundStyle(Theme.textSecondary)
+        case .keptInProgress:
+            Image(systemName: "headphones")
+                .font(.footnote)
+                .foregroundStyle(Theme.textSecondary)
         }
-        switch ep.mirrorStatus {
-        case .ready: return "\(ep.showTitle) · Ready to upgrade"
-        case .processing: return "\(ep.showTitle) · Processing on Mac…"
-        case .failed: return "\(ep.showTitle) · \(ep.mirrorError ?? "Mirror failed")"
-        case .pending, .evicted, nil: return "\(ep.showTitle) · Waiting for Home Server"
+    }
+
+    private var statusColor: Color {
+        switch episode.status {
+        case .upgrading: Theme.voiceBoost
+        case .processingOnHost: Theme.adSkip
+        case .requestingHost: Theme.accent
+        case .readyToUpgrade: Theme.success
+        case .queuedOnHost: Theme.textSecondary
+        case .failed: Theme.destructive
+        case .waitingForDrive, .waitingForHost, .awaitingHostRequest: Theme.warning
+        case .waitingForWiFi, .keptInProgress: Theme.textSecondary
         }
     }
 }

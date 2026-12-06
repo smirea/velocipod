@@ -72,6 +72,10 @@ final class DownloadCenter: DownloadCenterProtocol {
     private(set) var lastHostCheckAt: Date?
     private(set) var isCheckingHost = false
     private(set) var isUpgradingMirrors = false
+    /// Fallback episodes currently downloading clean audio from the Mac mirror.
+    private(set) var upgradingEpisodeIds: Set<String> = []
+    /// Episodes accepted by `POST /episodes/:id/process`, with baselines so evicted/dropped requests expire cleanly.
+    private(set) var requestedHostMirrors: [String: HostProcessRequest] = [:]
     /// Wired to the player so the playing item is never evicted.
     @ObservationIgnored var activeMediaIdProvider: @MainActor () -> String? = { nil }
     @ObservationIgnored var onDownloadFinished: ((String) -> Void)?
@@ -85,6 +89,8 @@ final class DownloadCenter: DownloadCenterProtocol {
     @ObservationIgnored private var cellularSession: URLSession?
     @ObservationIgnored private var tasks: [String: URLSessionDownloadTask] = [:]
     @ObservationIgnored private var fallbackDownloads: [String: FallbackDownload] = [:]
+    @ObservationIgnored private var hostProcessRequestedAt: [String: Date] = [:]
+    @ObservationIgnored private var hostRequestExpiryTask: Task<Void, Never>?
     @ObservationIgnored private var coverTasks: [String: Task<URL?, Never>] = [:]
     @ObservationIgnored private var loudnessQueue: [(mediaId: String, kind: MediaKind)] = []
     @ObservationIgnored private var loudnessScanTask: Task<Void, Never>?
@@ -363,17 +369,108 @@ final class DownloadCenter: DownloadCenterProtocol {
         }
     }
 
-    func triggerHostProcessing(episodeId: String) async {
-        guard isOnline, hostReachable else { return }
+    private enum HostProcessRequestOutcome {
+        case queued
+        case rejected(Int)
+        case unreachable(String)
+    }
+
+    @discardableResult
+    private func requestHostProcessing(episodeId: String, baselineMirrorUpdatedAt: Date) async -> HostProcessRequestOutcome {
+        guard isOnline, hostReachable else { return .unreachable("Offline or host unreachable") }
         let host = try? await store.read { try HostStatus.current.fetch($0) }
-        guard let host = host ?? nil, !host.endpointUrl.isEmpty else { return }
+        guard let host = host ?? nil, !host.endpointUrl.isEmpty, host.driveMounted else {
+            return .unreachable("Home server unavailable")
+        }
         let base = host.endpointUrl.hasSuffix("/") ? String(host.endpointUrl.dropLast()) : host.endpointUrl
         let escaped = episodeId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? episodeId
-        guard let url = URL(string: "\(base)/episodes/\(escaped)/process") else { return }
+        guard let url = URL(string: "\(base)/episodes/\(escaped)/process") else {
+            return .unreachable("Invalid home server URL.")
+        }
         var request = URLRequest(url: url, timeoutInterval: 5)
         request.httpMethod = "POST"
         request.setValue("Bearer \(AppEnvironment.ownerToken)", forHTTPHeaderField: "Authorization")
-        _ = try? await URLSession.shared.data(for: request)
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if (200..<300).contains(code) {
+                let now = Date.now
+                hostProcessRequestedAt[episodeId] = now
+                requestedHostMirrors[episodeId] = HostProcessRequest(
+                    requestedAt: now,
+                    baselineMirrorUpdatedAt: baselineMirrorUpdatedAt,
+                    baselineHostUpdatedAt: host.updatedAt
+                )
+                scheduleHostRequestExpiryCheck()
+                return .queued
+            }
+            return .rejected(code)
+        } catch {
+            hostReachable = false
+            lastHostError = error.localizedDescription
+            return .unreachable(error.localizedDescription)
+        }
+    }
+
+    private func scheduleHostRequestExpiryCheck() {
+        hostRequestExpiryTask?.cancel()
+        guard !requestedHostMirrors.isEmpty else { return }
+        hostRequestExpiryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(HostDownloadDecision.unconfirmedIdleRequestExpirySeconds + 1))
+            guard !Task.isCancelled, let self else { return }
+            await self.pruneExpiredHostRequests()
+        }
+    }
+
+    private func pruneExpiredHostRequests() async {
+        guard !requestedHostMirrors.isEmpty else { return }
+        let ids = Array(requestedHostMirrors.keys)
+        let fetched = try? await store.read { db in
+            (
+                host: try HostStatus.current.fetch(db),
+                locals: try LocalMedia.fetchAll(db, keys: ids),
+                states: try MediaState.fetchAll(db, keys: ids),
+                mirrors: try EpisodeMirror.fetchAll(db, keys: ids)
+            )
+        }
+        guard let fetched else { return }
+        let localMap = Dictionary(fetched.locals.map { ($0.mediaId, $0) }, uniquingKeysWith: { a, _ in a })
+        let statesMap = Dictionary(fetched.states.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let mirrorsMap = Dictionary(fetched.mirrors.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        pruneRequestedHostMirrors(host: fetched.host, localMap: localMap, statesMap: statesMap, mirrorsMap: mirrorsMap)
+    }
+
+    private func pruneRequestedHostMirrors(
+        host: HostStatus?,
+        localMap: [String: LocalMedia],
+        statesMap: [String: MediaState],
+        mirrorsMap: [String: EpisodeMirror]
+    ) {
+        let now = Date.now
+        for (id, request) in requestedHostMirrors {
+            let isDone = statesMap[id]?.isFinished == true || statesMap[id]?.isArchived == true
+            let mirror = mirrorsMap[id]
+            let isLive = HostDownloadDecision.isHostRequestLive(
+                request,
+                mirrorStatus: mirror?.status,
+                mirrorUpdatedAt: mirror?.updatedAt,
+                host: host,
+                now: now
+            )
+            if isDone || localMap[id]?.audioSource == .mirror || !isLive {
+                requestedHostMirrors.removeValue(forKey: id)
+            }
+        }
+    }
+
+    func retryHostProcessing(episodeId: String) async {
+        guard isOnline else { return }
+        if !hostReachable {
+            _ = await checkHostStatus(force: true)
+        }
+        guard hostReachable else { return }
+        let baseline = (try? await store.read { try EpisodeMirror.fetchOne($0, key: episodeId)?.updatedAt }) ?? nil
+        _ = await requestHostProcessing(episodeId: episodeId, baselineMirrorUpdatedAt: baseline ?? .distantPast)
     }
 
     // MARK: - DownloadCenterProtocol
@@ -430,7 +527,8 @@ final class DownloadCenter: DownloadCenterProtocol {
                 source = .url(url)
                 if !hostReachable { lastHostError = lastHostError ?? reason }
                 if hostReachable, lookup?.mirror?.status != .ready, lookup?.mirror?.status != .processing {
-                    Task { await triggerHostProcessing(episodeId: item.id) }
+                    let baseline = lookup?.mirror?.updatedAt ?? .distantPast
+                    Task { _ = await self.requestHostProcessing(episodeId: item.id, baselineMirrorUpdatedAt: baseline) }
                 }
             case let .origin(url):
                 source = .url(url)
@@ -580,35 +678,153 @@ final class DownloadCenter: DownloadCenterProtocol {
             )
         }
 
-        await upgradeMirrorsIfNeeded(
-            snapshot: computed.snapshot,
+        await syncHostMirrors(
+            settings: computed.snapshot.settings,
+            hostStatus: computed.snapshot.hostStatus,
+            podcastsMap: Dictionary(computed.snapshot.podcasts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }),
+            episodesMap: Dictionary(computed.snapshot.episodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }),
             localMap: computed.localMap,
             statesMap: computed.statesMap,
-            mirrorsMap: computed.mirrorsMap
+            mirrorsMap: computed.mirrorsMap,
+            forceRequest: false,
+            retryFailed: false,
+            allowCellularUpgrade: false
         )
     }
 
-    /// Transparently upgrades downloaded RSS fallback episodes to the Mac mirror once it is reachable and ready.
-    private func upgradeMirrorsIfNeeded(
-        snapshot: Snapshot,
+    func syncHostMirrors(
+        forceRequest: Bool = false,
+        retryFailed: Bool = false,
+        allowCellularUpgrade: Bool = false
+    ) async {
+        guard !isUpgradingMirrors else { return }
+        let fetched = try? await store.read { db -> (
+            settings: AppSettings,
+            hostStatus: HostStatus?,
+            podcasts: [Podcast],
+            episodes: [Episode],
+            local: [LocalMedia],
+            states: [MediaState],
+            mirrors: [EpisodeMirror]
+        ) in
+            let locals = try LocalMedia.fetchAll(db)
+            let originEpisodeIds = locals
+                .filter { $0.mediaKind == .episode && $0.state == .downloaded && $0.audioSource == .origin }
+                .map(\.mediaId)
+            let episodes = originEpisodeIds.isEmpty ? [] : try Episode.fetchAll(db, keys: originEpisodeIds)
+            let podcastIds = Set(episodes.map(\.podcastId))
+            let podcasts = podcastIds.isEmpty ? [] : try Podcast.fetchAll(db, keys: podcastIds)
+            return (
+                settings: try AppSettings.fetchOne(db, key: AppSettings.rowID) ?? AppSettings(),
+                hostStatus: try HostStatus.current.fetch(db),
+                podcasts: podcasts,
+                episodes: episodes,
+                local: locals,
+                states: try MediaState.fetchAll(db),
+                mirrors: try EpisodeMirror.fetchAll(db)
+            )
+        }
+        guard let fetched else { return }
+        await syncHostMirrors(
+            settings: fetched.settings,
+            hostStatus: fetched.hostStatus,
+            podcastsMap: Dictionary(fetched.podcasts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }),
+            episodesMap: Dictionary(fetched.episodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }),
+            localMap: Dictionary(fetched.local.map { ($0.mediaId, $0) }, uniquingKeysWith: { a, _ in a }),
+            statesMap: Dictionary(fetched.states.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }),
+            mirrorsMap: Dictionary(fetched.mirrors.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }),
+            forceRequest: forceRequest,
+            retryFailed: retryFailed,
+            allowCellularUpgrade: allowCellularUpgrade
+        )
+    }
+
+    /// Backfills missing hashes on pre-host RSS downloads, requests processing from a reachable Mac for unmirrored
+    /// fallback episodes, and transparently upgrades ready mirrors (promoting hash-matched static audio in place).
+    private func syncHostMirrors(
+        settings: AppSettings,
+        hostStatus: HostStatus?,
+        podcastsMap: [String: Podcast],
+        episodesMap: [String: Episode],
         localMap: [String: LocalMedia],
         statesMap: [String: MediaState],
-        mirrorsMap: [String: EpisodeMirror]
+        mirrorsMap: [String: EpisodeMirror],
+        forceRequest: Bool,
+        retryFailed: Bool,
+        allowCellularUpgrade: Bool
     ) async {
-        guard isOnline, onWiFi, hostReachable, !isUpgradingMirrors else { return }
-        let actions = HostDownloadDecision.upgradeCandidates(
-            localMedia: localMap,
-            states: statesMap,
-            mirrors: mirrorsMap,
-            host: snapshot.hostStatus,
-            hostReachable: hostReachable,
-            activeMediaId: activeMediaIdProvider(),
-            adSkippingEnabled: snapshot.settings.host.adSkippingEnabled
-        )
-        guard !actions.isEmpty else { return }
+        guard !isUpgradingMirrors else { return }
         isUpgradingMirrors = true
         defer { isUpgradingMirrors = false }
-        let hostEndpoint = snapshot.hostStatus?.endpointUrl
+
+        pruneRequestedHostMirrors(host: hostStatus, localMap: localMap, statesMap: statesMap, mirrorsMap: mirrorsMap)
+
+        let adSkippingEnabled = settings.host.adSkippingEnabled
+        var updatedLocalMap = localMap
+
+        // 1. Lazily hash pre-host RSS downloads when a ready mirror exists so static feeds promote without re-downloading.
+        let needHash = HostDownloadDecision.episodesNeedingHash(
+            localMedia: updatedLocalMap,
+            states: statesMap,
+            mirrors: mirrorsMap,
+            adSkippingEnabled: adSkippingEnabled
+        )
+        for mediaId in needHash {
+            let fileURL = LocalMedia.fileURL(mediaId: mediaId, mediaKind: .episode)
+            if let sha = await Self.computeSHA256(of: fileURL), !sha.isEmpty {
+                updatedLocalMap[mediaId]?.audioHash = sha
+                store.write { db in
+                    guard var row = try LocalMedia.fetchOne(db, key: mediaId) else { return }
+                    row.audioHash = sha
+                    try row.save(db)
+                }
+            }
+        }
+
+        // 2. Ask the reachable Mac host to process downloaded RSS fallbacks that don't have an active mirror yet.
+        if isOnline, hostReachable, let host = hostStatus, !host.endpointUrl.isEmpty, host.driveMounted, adSkippingEnabled {
+            var toRequest = Set(HostDownloadDecision.episodesNeedingHostProcessing(
+                localMedia: updatedLocalMap,
+                states: statesMap,
+                mirrors: mirrorsMap,
+                host: host,
+                hostReachable: hostReachable,
+                adSkippingEnabled: adSkippingEnabled,
+                includeFailed: retryFailed
+            ))
+            if retryFailed {
+                for mirror in mirrorsMap.values where mirror.status == .failed {
+                    let state = statesMap[mirror.id]
+                    if state?.isFinished != true && state?.isArchived != true {
+                        toRequest.insert(mirror.id)
+                    }
+                }
+            }
+            for episodeId in toRequest.sorted() {
+                if !forceRequest && !retryFailed,
+                   let prev = hostProcessRequestedAt[episodeId],
+                   Date.now.timeIntervalSince(prev) < 300 {
+                    continue
+                }
+                let baseline = mirrorsMap[episodeId]?.updatedAt ?? .distantPast
+                let outcome = await requestHostProcessing(episodeId: episodeId, baselineMirrorUpdatedAt: baseline)
+                if case .unreachable = outcome {
+                    break
+                }
+            }
+        }
+
+        // 3. Upgrade ready mirrors (hash-matched files promote locally; unstarted DAI files swap from Mac per cellular rules).
+        let actions = HostDownloadDecision.upgradeCandidates(
+            localMedia: updatedLocalMap,
+            states: statesMap,
+            mirrors: mirrorsMap,
+            host: hostStatus,
+            hostReachable: hostReachable,
+            activeMediaId: activeMediaIdProvider(),
+            adSkippingEnabled: adSkippingEnabled
+        )
+        let hostEndpoint = hostStatus?.endpointUrl
 
         for action in actions {
             switch action {
@@ -618,17 +834,30 @@ final class DownloadCenter: DownloadCenterProtocol {
                     guard var row = try LocalMedia.fetchOne(db, key: mediaId), row.state == .downloaded else { return }
                     row.audioSource = .mirror
                     if let hash = mirror?.audioHash, !hash.isEmpty { row.audioHash = hash }
+                    if row.measuredLufs == nil, let lufs = mirror?.integratedLufs { row.measuredLufs = lufs }
+                    if row.trueDurationSeconds == nil, let dur = mirror?.durationSeconds, dur > 0 { row.trueDurationSeconds = dur }
                     try row.save(db)
                 }
-                if mirror?.hasTranscript == true {
+                requestedHostMirrors.removeValue(forKey: mediaId)
+                hostProcessRequestedAt.removeValue(forKey: mediaId)
+                if isOnline, hostReachable, mirror?.hasTranscript == true {
                     _ = try? await Self.transcript(
                         key: HostDownloadDecision.mirrorTranscriptKey(episodeId: mediaId),
                         hostEndpoint: hostEndpoint
                     )
                 }
             case let .redownloadFromMirror(mediaId, urlString):
-                guard tasks[mediaId] == nil, activeMediaIdProvider() != mediaId,
+                let podcast = episodesMap[mediaId].flatMap { podcastsMap[$0.podcastId] }
+                let canRedownload = isOnline && hostReachable && HostDownloadDecision.canRedownloadMirrorUpgrade(
+                    onWiFi: onWiFi,
+                    allowCellularOverride: allowCellularUpgrade,
+                    settings: settings,
+                    podcast: podcast,
+                    state: statesMap[mediaId]
+                )
+                guard canRedownload, tasks[mediaId] == nil, activeMediaIdProvider() != mediaId,
                       let url = URL(string: urlString) else { continue }
+                upgradingEpisodeIds.insert(mediaId)
                 var request = URLRequest(url: url, timeoutInterval: 60)
                 request.setValue("Bearer \(AppEnvironment.ownerToken)", forHTTPHeaderField: "Authorization")
                 do {
@@ -638,12 +867,14 @@ final class DownloadCenter: DownloadCenterProtocol {
                     let mime = http?.mimeType?.lowercased() ?? ""
                     guard (200..<300).contains(status), !mime.hasPrefix("text/") else {
                         try? FileManager.default.removeItem(at: tempURL)
+                        upgradingEpisodeIds.remove(mediaId)
                         continue
                     }
                     // Re-check right before swapping so we never touch an episode the user just started listening to.
                     let latestState = (try? await store.read { try MediaState.fetchOne($0, key: mediaId) }) ?? nil
                     guard activeMediaIdProvider() != mediaId, latestState?.isInProgress != true else {
                         try? FileManager.default.removeItem(at: tempURL)
+                        upgradingEpisodeIds.remove(mediaId)
                         continue
                     }
                     let fm = FileManager.default
@@ -672,6 +903,9 @@ final class DownloadCenter: DownloadCenterProtocol {
                         row.errorMessage = nil
                         try row.save(db)
                     }
+                    requestedHostMirrors.removeValue(forKey: mediaId)
+                    hostProcessRequestedAt.removeValue(forKey: mediaId)
+                    upgradingEpisodeIds.remove(mediaId)
                     if mirror?.hasTranscript == true {
                         _ = try? await Self.transcript(
                             key: HostDownloadDecision.mirrorTranscriptKey(episodeId: mediaId),
@@ -680,6 +914,7 @@ final class DownloadCenter: DownloadCenterProtocol {
                     }
                     Self.log.info("Upgraded \(mediaId, privacy: .public) to Mac mirror")
                 } catch {
+                    upgradingEpisodeIds.remove(mediaId)
                     Self.log.error("Mirror upgrade failed for \(mediaId, privacy: .public): \(String(describing: error))")
                     hostReachable = false
                     lastHostError = error.localizedDescription
@@ -809,12 +1044,16 @@ final class DownloadCenter: DownloadCenterProtocol {
                 if headerHash == nil {
                     let fileURL = LocalMedia.fileURL(mediaId: ref.mediaId, mediaKind: .episode)
                     if let sha = await Self.computeSHA256(of: fileURL) {
-                        store.write { db in
+                        let hashWrite = store.write { db in
                             guard var row = try LocalMedia.fetchOne(db, key: ref.mediaId) else { return }
                             row.audioHash = sha
                             try row.save(db)
                         }
+                        _ = try? await hashWrite.value
                     }
+                }
+                if ref.audioSource == .origin {
+                    await syncHostMirrors(forceRequest: false)
                 }
                 if ref.audioSource == .mirror {
                     let info = try? await store.read { db in

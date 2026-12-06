@@ -1,0 +1,10 @@
+{
+	"title": "Show per-episode processing status in Home Server and unstick pending upgrades",
+	"description": "Pending episodes now appear right under Server with live processing, queue, upgrade, and failure status; pre-host downloads hash lazily and unmirrored fallbacks auto-queue on Mac.",
+	"tasks": [
+		{
+			"id": "daf0055d-b36d-4490-8717-18dfd356228e",
+			"title": "1 Home Server Feedback: show processing status for pending episodes"
+		}
+	]
+}

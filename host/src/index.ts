@@ -15,6 +15,7 @@ import {
   inspectDrive,
   measureArchive,
   planHostArchive,
+  planPendingMirrorSync,
   removeArchivedAudio,
   safeId,
 } from "./storage";
@@ -130,13 +131,19 @@ async function main() {
     const drive = ensureArchiveLayout(archiveDir);
     if (!drive.mounted) return;
     const episodes = new Map(store.readEpisodes().map((e) => [e.id, e]));
+    const states = store.readMediaStates();
     const mirrors = store.readMirrors();
     const now = new Date().toISOString();
     for (const mirror of mirrors.values()) {
       const ep = episodes.get(mirror.id);
+      const state = states.get(mirror.id);
+      const done = Boolean(state && (state.isFinished || state.isArchived));
       if (mirror.status === "processing") {
         // Recover cleanly if a previous host run was killed mid-episode.
         store.upsertMirror({ ...mirror, status: "pending", error: null, updatedAt: now });
+        if (ep && !done) requestedIds.add(mirror.id);
+      } else if (mirror.status === "pending") {
+        if (ep && !done) requestedIds.add(mirror.id);
       } else if (mirror.status === "ready" && ep) {
         const audioPath = findExistingAudioPath(archiveDir, ep.podcastId, ep.id, ep.audioUrl);
         if (!audioPath) {
@@ -384,6 +391,36 @@ async function main() {
           console.log(`[host] Evicted ${plan.toEvict.length} archived episode(s) to respect drive cap.`);
         }
 
+        const pendingSync = planPendingMirrorSync(plan.toProcess, processingEpisodeId, mirrors);
+        const pendingAt = new Date().toISOString();
+        for (const id of pendingSync.toMarkPending) {
+          const ep = episodesById.get(id);
+          const existing = mirrors.get(id);
+          store.upsertMirror({
+            id,
+            status: "pending",
+            audioSizeBytes: existing?.audioSizeBytes ?? 0,
+            audioHash: existing?.audioHash ?? "",
+            durationSeconds: existing?.durationSeconds ?? ep?.durationSeconds ?? 0,
+            integratedLufs: existing?.integratedLufs ?? null,
+            skipSegments: existing?.skipSegments ?? [],
+            hasTranscript: existing?.hasTranscript ?? false,
+            processedWith: existing?.processedWith ?? "",
+            processedAt: existing?.processedAt ?? null,
+            error: null,
+            updatedAt: pendingAt,
+          });
+        }
+        for (const id of pendingSync.toDeletePending) {
+          store.deleteMirror(id);
+        }
+        for (const id of pendingSync.toEvictPending) {
+          const existing = mirrors.get(id);
+          if (existing) {
+            store.upsertMirror({ ...existing, status: "evicted", audioSizeBytes: 0, updatedAt: pendingAt });
+          }
+        }
+
         queueDepth = plan.toProcess.length;
         publishStatus();
 
@@ -414,6 +451,28 @@ async function main() {
     onRequestProcess: (episodeId) => {
       failedRetries.delete(episodeId);
       requestedIds.add(episodeId);
+      const existing = store.readMirrors().get(episodeId);
+      const ep = store.readEpisodes().find((e) => e.id === episodeId);
+      if (ep && existing?.status !== "ready" && existing?.status !== "processing" && existing?.status !== "pending") {
+        store.upsertMirror({
+          id: episodeId,
+          status: "pending",
+          audioSizeBytes: existing?.audioSizeBytes ?? 0,
+          audioHash: existing?.audioHash ?? "",
+          durationSeconds: existing?.durationSeconds ?? ep.durationSeconds,
+          integratedLufs: existing?.integratedLufs ?? null,
+          skipSegments: existing?.skipSegments ?? [],
+          hasTranscript: existing?.hasTranscript ?? false,
+          processedWith: existing?.processedWith ?? "",
+          processedAt: existing?.processedAt ?? null,
+          error: null,
+          updatedAt: new Date().toISOString(),
+        });
+        if (working) {
+          queueDepth = Math.max(queueDepth + 1, requestedIds.size);
+          publishStatus();
+        }
+      }
       scheduleWork();
     },
     onRefreshHarnesses: async () => {
