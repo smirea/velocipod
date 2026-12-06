@@ -115,6 +115,7 @@ class OwnerSpace extends SpaceObject<Env> {
     }
     try {
       this.quota?.assertAdmitted();
+      this.ensureMigrated();
       if (pathname === "/dump") return Response.json(this.space.dump());
       if (pathname.startsWith("/api/")) {
         const response = await this.spaceApi(request);
@@ -157,6 +158,7 @@ class OwnerSpace extends SpaceObject<Env> {
     }
 
     try {
+      this.ensureMigrated();
       try {
         const skipped = this.quota?.consumeSkippedBackup() ?? null;
         if (skipped !== null || this.lastBackupDay() !== today) {

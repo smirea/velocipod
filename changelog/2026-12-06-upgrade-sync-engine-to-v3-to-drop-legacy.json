@@ -1,0 +1,4 @@
+{
+	"title": "Upgrade sync-engine to v3 to drop legacy _log table and handle native CF DO quota errors",
+	"internal": true
+}
