@@ -230,19 +230,15 @@ struct EpisodeDetailView: View {
 
     // MARK: Notes & chapters
 
-    @ViewBuilder
     private func notes(_ entry: EpisodeEntry) -> some View {
-        let text = Formatters.showNotes(entry.episode.summary)
-        if text.isEmpty {
-            ContentUnavailableView("No Show Notes", systemImage: "text.alignleft", description: Text("This episode has no description."))
-        } else {
-            Text(text)
-                .font(.subheadline)
-                .foregroundStyle(Theme.textPrimary)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .feedback("ShowNotes", data: text.count)
-        }
+        ShowNotesView(
+            raw: entry.episode.summary,
+            trimSponsors: true,
+            sponsorHints: ShowNotesParser.sponsorHints(from: entry.mirror?.skipSegments ?? []),
+            font: .subheadline,
+            accent: Theme.podcastAccent,
+            showsEmptyPlaceholder: true
+        )
     }
 
     private func chapterList(_ entry: EpisodeEntry, item: PlayableItem, chapters: [MediaChapter], canPlay: Bool) -> some View {
