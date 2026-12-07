@@ -60,6 +60,7 @@ const server = Bun.serve({
   websocket: {
     open(ws) {
       ws.subscribe("live");
+      ws.send(JSON.stringify({ head: space.head(), space: space.space() }));
     },
     message(ws, message) {
       if (message === "ping") ws.send("pong");

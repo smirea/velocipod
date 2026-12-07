@@ -20,7 +20,6 @@ import {
   type SyncedPodcast,
 } from "./types";
 
-const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 const DRIVE_FREE_PUBLISH_EPSILON_BYTES = 256 * 1024 * 1024;
 
 function parseJson<T>(raw: unknown, fallback: T): T {
@@ -47,9 +46,8 @@ export class HostSyncStore {
       schema,
       endpoint,
       token: opts.ownerToken,
-      // Hibernated WebSocket pushes wakeups; keepalive ping hits Cloudflare auto-response without waking the DO.
+      // Zero periodic polling by default; hibernated WebSocket pushes wakeups and keepalive pings hit edge auto-response.
       maxBackoff: 60_000,
-      interval: ONE_DAY_MS,
     });
     this.client.migrate();
   }
