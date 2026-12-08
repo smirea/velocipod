@@ -953,8 +953,11 @@ final class PlayerSession {
                 let mirror = try EpisodeMirror.fetchOne(db, key: existing.id)
                 let local = try LocalMedia.fetchOne(db, key: existing.id)
                 let settings = try AppSettings.current.fetch(db)
-                let podcastId = (existing.podcastId?.isEmpty == false ? existing.podcastId : nil)
-                    ?? (try Episode.fetchOne(db, key: existing.id)?.podcastId)
+                let podcastId: String? = if let id = existing.podcastId, !id.isEmpty {
+                    id
+                } else {
+                    try Episode.fetchOne(db, key: existing.id)?.podcastId
+                }
                 let podcast = try podcastId.flatMap { try Podcast.fetchOne(db, key: $0) }
                 return HostDownloadDecision.effectiveAdSkips(mirror: mirror, local: local, settings: settings, podcast: podcast)
             }
