@@ -89,6 +89,10 @@ final class WSOLATimeStretcher: @unchecked Sendable {
         corr.deallocate()
     }
 
+    var hasPendingAudio: Bool {
+        outRead < outWrite || hasTail || inCount > 0
+    }
+
     func reset() {
         inCount = 0
         outRead = 0
@@ -99,11 +103,13 @@ final class WSOLATimeStretcher: @unchecked Sendable {
     }
 
     /// Produces up to `frameCount` stereo frames at `rate`, pulling source frames via `pull`.
+    /// When `isEndOfStream()` becomes true after pulling, buffered WSOLA tail frames drain cleanly to completion.
     func render(
         left destL: UnsafeMutablePointer<Float>,
         right destR: UnsafeMutablePointer<Float>,
         frameCount: Int,
         rate: Float,
+        isEndOfStream: () -> Bool = { false },
         pull: (_ dstL: UnsafeMutablePointer<Float>, _ dstR: UnsafeMutablePointer<Float>, _ maxFrames: Int) -> Int
     ) -> Int {
         guard frameCount > 0 else { return 0 }
@@ -132,7 +138,7 @@ final class WSOLATimeStretcher: @unchecked Sendable {
 
             if isUnity {
                 if hasTail {
-                    if !finishTailToPassthrough(pull: pull) { break }
+                    if !finishTailToPassthrough(isEndOfStream: isEndOfStream, pull: pull) { break }
                     continue
                 }
                 if inCount > 0 {
@@ -149,11 +155,11 @@ final class WSOLATimeStretcher: @unchecked Sendable {
             }
 
             if !hasTail {
-                if !seedFirstFrame(rate: Double(clampedRate), pull: pull) { break }
+                if !seedFirstFrame(rate: Double(clampedRate), isEndOfStream: isEndOfStream, pull: pull) { break }
                 continue
             }
 
-            if !stepWSOLA(rate: Double(clampedRate), pull: pull) { break }
+            if !stepWSOLA(rate: Double(clampedRate), isEndOfStream: isEndOfStream, pull: pull) { break }
         }
         return produced
     }
@@ -192,11 +198,12 @@ final class WSOLATimeStretcher: @unchecked Sendable {
 
     private func seedFirstFrame(
         rate: Double,
+        isEndOfStream: () -> Bool,
         pull: (_ dstL: UnsafeMutablePointer<Float>, _ dstR: UnsafeMutablePointer<Float>, _ maxFrames: Int) -> Int
     ) -> Bool {
         pullInput(upTo: windowSize, pull: pull)
         guard inCount >= windowSize else {
-            if inCount > 0 {
+            if isEndOfStream(), inCount > 0 {
                 let n = min(inCount, outCapacity - outWrite)
                 (outL + outWrite).update(from: inL, count: n)
                 (outR + outWrite).update(from: inR, count: n)
@@ -218,29 +225,15 @@ final class WSOLATimeStretcher: @unchecked Sendable {
     }
 
     private func finishTailToPassthrough(
+        isEndOfStream: () -> Bool,
         pull: (_ dstL: UnsafeMutablePointer<Float>, _ dstR: UnsafeMutablePointer<Float>, _ maxFrames: Int) -> Int
     ) -> Bool {
         let naturalPos = lastActualPos + halfWindow
         let needed = naturalPos + halfWindow
         pullInput(upTo: needed, pull: pull)
         guard inCount >= needed else {
-            // Drain tail on EOF/underrun only if nothing else can be pulled.
-            if inCount > naturalPos {
-                let avail = min(halfWindow, inCount - naturalPos)
-                for i in 0..<avail {
-                    outL[outWrite + i] = outTailL[i] + inL[naturalPos + i] * hann[i]
-                    outR[outWrite + i] = outTailR[i] + inR[naturalPos + i] * hann[i]
-                }
-                for i in avail..<halfWindow {
-                    outL[outWrite + i] = outTailL[i]
-                    outR[outWrite + i] = outTailR[i]
-                }
-                outWrite += halfWindow
-                inCount = 0
-                hasTail = false
-                return true
-            }
-            return false
+            guard isEndOfStream() else { return false }
+            return drainTailAtEOF()
         }
         for i in 0..<halfWindow {
             let wIn = hann[i]
@@ -255,8 +248,28 @@ final class WSOLATimeStretcher: @unchecked Sendable {
         return true
     }
 
+    private func drainTailAtEOF() -> Bool {
+        let naturalPos = lastActualPos + halfWindow
+        let avail = max(0, min(halfWindow, inCount - naturalPos))
+        for i in 0..<avail {
+            outL[outWrite + i] = outTailL[i] + inL[naturalPos + i] * hann[i]
+            outR[outWrite + i] = outTailR[i] + inR[naturalPos + i] * hann[i]
+        }
+        for i in avail..<halfWindow {
+            outL[outWrite + i] = outTailL[i]
+            outR[outWrite + i] = outTailR[i]
+        }
+        outWrite += halfWindow
+        inCount = 0
+        hasTail = false
+        nominalReadPos = 0
+        lastActualPos = 0
+        return true
+    }
+
     private func stepWSOLA(
         rate: Double,
+        isEndOfStream: () -> Bool,
         pull: (_ dstL: UnsafeMutablePointer<Float>, _ dstR: UnsafeMutablePointer<Float>, _ maxFrames: Int) -> Int
     ) -> Bool {
         let target = Int(nominalReadPos.rounded())
@@ -266,7 +279,9 @@ final class WSOLATimeStretcher: @unchecked Sendable {
 
         let minPos = max(0, target - searchRadius)
         let maxPos = min(inCount - windowSize, target + searchRadius)
-        guard minPos <= maxPos else { return false }
+        guard minPos <= maxPos else {
+            return isEndOfStream() ? drainTailAtEOF() : false
+        }
 
         var bestPos = min(max(target, minPos), maxPos)
 

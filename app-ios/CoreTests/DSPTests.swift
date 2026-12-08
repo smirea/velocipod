@@ -71,6 +71,11 @@ struct DSPTests {
         let ratio = Double(signal.count) / Double(fast.count)
         #expect(abs(ratio - 1.5) < 0.05)
 
+        let oneSecond = Signal.tone(amplitude: 0.25, seconds: 1.0, frequency: 300)
+        let slow = Self.runWSOLA(oneSecond) { _ in 0.5 }
+        let slowRatio = Double(oneSecond.count) / Double(slow.count)
+        #expect(abs(slowRatio - 0.5) < 0.03)
+
         let refMaxStep = zip(signal.left, signal.left.dropFirst()).map { abs($1 - $0) }.max() ?? 0
         let swept = Self.runWSOLA(signal) { chunk in
             switch chunk / 30 {
@@ -162,7 +167,11 @@ struct DSPTests {
         #expect(write([12, 13, 14], source: 900..<903))
         ring.requestFlush(token: 7, positionFrame: 2_000)
         #expect(write([15, 16], source: 2_000..<2_002))
-        #expect(read(8) == 2)
+        // `applyFlush: false` refuses to pull across a pending flush until `consumePendingFlush()` runs.
+        #expect(ring.read(left: &outL, right: &outR, frameCount: 8, applyFlush: false) == 0)
+        #expect(ring.handledFlushToken == 0)
+        #expect(ring.consumePendingFlush())
+        #expect(ring.read(left: &outL, right: &outR, frameCount: 8, applyFlush: false) == 2)
         #expect(outL[0..<2] == [15, 16])
         #expect(ring.handledFlushToken == 7)
         #expect(ring.currentSourceFrame == 2_002)
@@ -217,7 +226,13 @@ struct DSPTests {
             let rate = rateForChunk(chunkIndex)
             let produced = bufL.withUnsafeMutableBufferPointer { lp in
                 bufR.withUnsafeMutableBufferPointer { rp in
-                    stretcher.render(left: lp.baseAddress!, right: rp.baseAddress!, frameCount: 512, rate: rate) { dstL, dstR, maxF in
+                    stretcher.render(
+                        left: lp.baseAddress!,
+                        right: rp.baseAddress!,
+                        frameCount: 512,
+                        rate: rate,
+                        isEndOfStream: { readPos >= signal.count }
+                    ) { dstL, dstR, maxF in
                         let avail = min(maxF, signal.count - readPos)
                         guard avail > 0 else { return 0 }
                         signal.left.withUnsafeBufferPointer { dstL.update(from: $0.baseAddress! + readPos, count: avail) }
@@ -227,7 +242,10 @@ struct DSPTests {
                     }
                 }
             }
-            if produced == 0 { break }
+            if produced == 0 {
+                #expect(!stretcher.hasPendingAudio)
+                break
+            }
             outL.append(contentsOf: bufL[0..<produced])
             outR.append(contentsOf: bufR[0..<produced])
             chunkIndex += 1

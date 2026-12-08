@@ -34,11 +34,17 @@ final class VelocipodAudioEngine: AudioPlaybackEngineProtocol {
     private final class RenderController: @unchecked Sendable {
         let stretcher = WSOLATimeStretcher(sampleRate: TimelineMapper.standard.sampleRateHz)
         private let rateBits = Atomic<UInt32>(Float(1.0).bitPattern)
+        private let bufferedAudio = Atomic<Bool>(false)
 
         var rate: Float { Float(bitPattern: rateBits.load(ordering: .relaxed)) }
+        var hasBufferedAudio: Bool { bufferedAudio.load(ordering: .acquiring) }
 
         func setRate(_ newRate: Float) {
             rateBits.store(newRate.bitPattern, ordering: .relaxed)
+        }
+
+        func setHasBufferedAudio(_ value: Bool) {
+            bufferedAudio.store(value, ordering: .releasing)
         }
     }
 
@@ -260,7 +266,7 @@ final class VelocipodAudioEngine: AudioPlaybackEngineProtocol {
         stalledTicks = underruns != lastUnderrunCount && endIndex == nil ? stalledTicks + 1 : 0
         lastUnderrunCount = underruns
 
-        if flushApplied, let endIndex, consumed >= endIndex {
+        if flushApplied, let endIndex, consumed >= endIndex, !renderController.hasBufferedAudio {
             dueSkips.forEach { onSkippedSegment?($0) }
             finishItem()
             return
@@ -438,14 +444,17 @@ final class VelocipodAudioEngine: AudioPlaybackEngineProtocol {
                     if ring.consumePendingFlush() {
                         controller.stretcher.reset()
                     }
-                    return controller.stretcher.render(
+                    let produced = controller.stretcher.render(
                         left: left,
                         right: right,
                         frameCount: frames,
-                        rate: controller.rate
+                        rate: controller.rate,
+                        isEndOfStream: { ring.isAtEndOfStream }
                     ) { dstL, dstR, maxFrames in
-                        ring.read(left: dstL, right: dstR, frameCount: maxFrames)
+                        ring.read(left: dstL, right: dstR, frameCount: maxFrames, applyFlush: false)
                     }
+                    controller.setHasBufferedAudio(controller.stretcher.hasPendingAudio)
+                    return produced
                 }
             }
             if read < frames {

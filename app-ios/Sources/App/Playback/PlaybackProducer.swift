@@ -164,6 +164,7 @@ final class PlaybackProducer: @unchecked Sendable {
             item = nil
             segments = []
             reachedEOF = false
+            ring.clearEndOfStream()
             eofOutputIndex.store(-1, ordering: .releasing)
             pendingSkips.withLock { $0.removeAll() }
         }
@@ -321,6 +322,7 @@ final class PlaybackProducer: @unchecked Sendable {
     private func finishStream() {
         smartSpeed.drain { output in emit(output) }
         reachedEOF = true
+        ring.markEndOfStream()
         eofOutputIndex.store(ring.writtenFrames, ordering: .releasing)
     }
 
