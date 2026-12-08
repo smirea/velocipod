@@ -222,6 +222,7 @@ struct SmartSpeedAnalyzer: Sendable {
     }
 
     private(set) var noiseFloorDB: Float = -55.0
+    private(set) var speechLevelDB: Float = -18.0
     private var consecutiveSilentFrames = 0
     private var speechHangFramesRemaining = 0
     private var recentEnergyVariance: Float = 0
@@ -242,6 +243,7 @@ struct SmartSpeedAnalyzer: Sendable {
 
     mutating func reset() {
         noiseFloorDB = -55.0
+        speechLevelDB = -18.0
         consecutiveSilentFrames = 0
         speechHangFramesRemaining = 0
         recentEnergyVariance = 0
@@ -256,16 +258,21 @@ struct SmartSpeedAnalyzer: Sendable {
         let clampedRMS = max(rms, 1e-6)
         let db = 20.0 * log10(clampedRMS)
 
-        // Track energy delta to detect sustained low-variance music beds vs bursty speech.
         let delta = abs(db - previousEnergyDB)
         previousEnergyDB = db
         recentEnergyVariance = recentEnergyVariance * 0.92 + delta * 0.08
 
-        // Adapt noise floor quickly downward, very slowly upward so speech never lifts the floor.
+        // Anchor noiseFloorDB to genuine room tone: cap downward at -58 dB so digital-zero mute edits never
+        // make real -52 dB room tone look like speech, and only drift upward on quiet frames (< -34 dB)
+        // capped at -42 dB so continuous banter never pulls silence into quiet speech.
         if db < noiseFloorDB {
-            noiseFloorDB = noiseFloorDB * 0.85 + db * 0.15
-        } else {
-            noiseFloorDB = min(-28.0, noiseFloorDB * 0.998 + db * 0.002)
+            noiseFloorDB = max(-58.0, noiseFloorDB * 0.88 + db * 0.12)
+        } else if db < -34.0 {
+            noiseFloorDB = min(-42.0, noiseFloorDB * 0.999 + db * 0.001)
+        }
+
+        if db > -34.0 && db > noiseFloorDB + 14.0 {
+            speechLevelDB = speechLevelDB * 0.985 + db * 0.015
         }
 
         // Music guard: loud, steady signal with very low energy modulation -> back off.
@@ -279,7 +286,8 @@ struct SmartSpeedAnalyzer: Sendable {
             return 1.0
         }
 
-        let silenceCeiling = min(-26.0, noiseFloorDB + strength.thresholdMarginDB)
+        // Never treat frames louder than -36 dBFS or within 22 dB of active speech as silence.
+        let silenceCeiling = min(-36.0, min(speechLevelDB - 22.0, noiseFloorDB + strength.thresholdMarginDB))
         let isBelowThreshold = db < silenceCeiling
 
         if !isBelowThreshold {
@@ -312,8 +320,8 @@ struct SmartSpeedAnalyzer: Sendable {
     }
 }
 
-/// Overcast Voice Boost 2-style real-time loudness normalizer targeting -14 LUFS (ITU-R BS.1770-4)
-/// with 80 Hz rumble high-pass, smooth gated AGC, gentle vocal presence EQ, and -1 dBTP limiter.
+/// Real-time loudness normalizer targeting -14 LUFS (ITU-R BS.1770-4) used when no pre-measured
+/// integrated loudness is available yet: 45 Hz rumble high-pass, smooth gated AGC, and 5 ms lookahead limiter.
 struct VoiceBoostProcessor: Sendable {
     let sampleRate: Double
     let targetLUFS: Float
@@ -326,36 +334,37 @@ struct VoiceBoostProcessor: Sendable {
     private var kPreR: BiquadFilter
     private var kRlbL: BiquadFilter
     private var kRlbR: BiquadFilter
-    private var presenceL: BiquadFilter
-    private var presenceR: BiquadFilter
+    private let limiter: LookaheadLimiter
 
     private var smoothedMeanSquare: Float = 0.004 // ~ -24 LUFS initial guess
     private var currentGainDB: Float = 0
-    private var limiterEnvelope: Float = 1.0
 
-    init(sampleRate: Double = 44100.0, targetLUFS: Float = -14.0, maxBoostDB: Float = 16.0, maxCutDB: Float = -12.0) {
+    init(
+        sampleRate: Double = TimelineMapper.standard.sampleRateHz,
+        targetLUFS: Float = -14.0,
+        maxBoostDB: Float = 16.0,
+        maxCutDB: Float = -12.0
+    ) {
         self.sampleRate = sampleRate
         self.targetLUFS = targetLUFS
         self.maxBoostDB = maxBoostDB
         self.maxCutDB = maxCutDB
-        self.hpfL = .highPass(frequency: 80.0, sampleRate: sampleRate)
-        self.hpfR = .highPass(frequency: 80.0, sampleRate: sampleRate)
+        self.hpfL = .highPass(frequency: 45.0, sampleRate: sampleRate)
+        self.hpfR = .highPass(frequency: 45.0, sampleRate: sampleRate)
         self.kPreL = .bs1770PreFilter(sampleRate: sampleRate)
         self.kPreR = .bs1770PreFilter(sampleRate: sampleRate)
         self.kRlbL = .bs1770RLBFilter(sampleRate: sampleRate)
         self.kRlbR = .bs1770RLBFilter(sampleRate: sampleRate)
-        self.presenceL = .peakingEQ(frequency: 2800.0, sampleRate: sampleRate, gainDB: 1.8, q: 0.9)
-        self.presenceR = .peakingEQ(frequency: 2800.0, sampleRate: sampleRate, gainDB: 1.8, q: 0.9)
+        self.limiter = LookaheadLimiter(sampleRate: sampleRate)
     }
 
     mutating func reset() {
         hpfL.reset(); hpfR.reset()
         kPreL.reset(); kPreR.reset()
         kRlbL.reset(); kRlbR.reset()
-        presenceL.reset(); presenceR.reset()
+        limiter.reset()
         smoothedMeanSquare = 0.004
         currentGainDB = 0
-        limiterEnvelope = 1.0
     }
 
     var estimatedLUFS: Float {
@@ -368,7 +377,6 @@ struct VoiceBoostProcessor: Sendable {
     mutating func processInPlace(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>?, frameCount: Int) {
         guard frameCount > 0 else { return }
 
-        // 1. Compute block K-weighted energy (ITU-R BS.1770-4).
         var blockEnergy: Float = 0
         for i in 0..<frameCount {
             let l = hpfL.process(left[i])
@@ -386,40 +394,29 @@ struct VoiceBoostProcessor: Sendable {
         let meanSquare = blockEnergy / Float(frameCount)
         let blockLUFS = -0.691 + 10.0 * log10(max(meanSquare, 1e-8))
 
-        // Gate silence below -48 LUFS so pauses never lift background hiss.
         if blockLUFS > -48.0 {
             let blockSeconds = Float(frameCount) / Float(sampleRate)
-            let alpha = 1.0 - exp(-blockSeconds / 0.65)
+            let alpha = 1.0 - exp(-blockSeconds / 0.85)
             smoothedMeanSquare = smoothedMeanSquare * (1.0 - alpha) + meanSquare * alpha
         }
 
-        // 2. Compute smooth target gain toward -14 LUFS with gentle compression ratio above threshold.
         let desiredGainDB = max(maxCutDB, min(maxBoostDB, targetLUFS - estimatedLUFS))
         let blockSeconds = Float(frameCount) / Float(sampleRate)
-        let tau: Float = desiredGainDB < currentGainDB ? 0.12 : 0.85 // fast attack on loud voices, slow release
+        let tau: Float = desiredGainDB < currentGainDB ? 0.35 : 1.2
         let gainAlpha = 1.0 - exp(-blockSeconds / tau)
         let startGainLinear = pow(10.0, currentGainDB / 20.0)
         currentGainDB = currentGainDB + (desiredGainDB - currentGainDB) * gainAlpha
         let endGainLinear = pow(10.0, currentGainDB / 20.0)
         let gainStep = (endGainLinear - startGainLinear) / Float(frameCount)
 
-        // 3. Apply interpolated gain, subtle vocal presence EQ, and -1 dBTP (~0.891) brickwall limiter.
-        let ceiling: Float = 0.89125
-        let releaseCoeff = exp(-1.0 / Float(sampleRate * 0.08))
         var gain = startGainLinear
         for i in 0..<frameCount {
-            let l = presenceL.process(left[i] * gain)
-            let r = right.map { presenceR.process($0[i] * gain) }
-            let peak = max(abs(l), abs(r ?? 0))
-            let targetLim = peak > ceiling ? (ceiling / peak) : 1.0
-            if targetLim < limiterEnvelope {
-                limiterEnvelope = targetLim // instantaneous brickwall attack
-            } else {
-                limiterEnvelope = targetLim + (limiterEnvelope - targetLim) * releaseCoeff
-            }
-            left[i] = l * limiterEnvelope
-            if let right, let r {
-                right[i] = r * limiterEnvelope
+            let inL = left[i] * gain
+            let inR = (right?[i] ?? 0) * gain
+            let (outL, outR) = limiter.processSample(left: inL, right: inR)
+            left[i] = outL
+            if let right {
+                right[i] = outR
             }
             gain += gainStep
         }

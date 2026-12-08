@@ -115,9 +115,16 @@ final class SPSCRingBuffer: @unchecked Sendable {
 
     // MARK: Consumer (real-time)
 
+    /// Applies any pending producer flush immediately and reports whether a flush took effect,
+    /// letting downstream render-thread DSP (such as `WSOLATimeStretcher`) clear its state in lockstep.
+    @discardableResult
+    func consumePendingFlush() -> Bool {
+        applyPendingFlush()
+    }
+
     /// Copies up to `frameCount` frames and returns how many were available. Never blocks.
     func read(left destinationLeft: UnsafeMutablePointer<Float>, right destinationRight: UnsafeMutablePointer<Float>, frameCount: Int) -> Int {
-        applyPendingFlush()
+        _ = applyPendingFlush()
         let r = readIndex.load(ordering: .relaxed)
         let w = writeIndex.load(ordering: .acquiring)
         let n = max(0, min(frameCount, w - r))
@@ -146,20 +153,21 @@ final class SPSCRingBuffer: @unchecked Sendable {
 
     // MARK: Private
 
-    private func applyPendingFlush() {
+    private func applyPendingFlush() -> Bool {
         let sequence = flushSequence.load(ordering: .acquiring)
-        guard sequence & 1 == 0, sequence != appliedFlushSequence.load(ordering: .relaxed) else { return }
+        guard sequence & 1 == 0, sequence != appliedFlushSequence.load(ordering: .relaxed) else { return false }
         let token = flushToken.load(ordering: .relaxed)
         let readTarget = flushReadTarget.load(ordering: .relaxed)
         let tagTarget = flushTagTarget.load(ordering: .relaxed)
         let positionTarget = flushPosition.load(ordering: .relaxed)
         atomicMemoryFence(ordering: .acquiring)
-        guard flushSequence.load(ordering: .relaxed) == sequence else { return }
+        guard flushSequence.load(ordering: .relaxed) == sequence else { return false }
         readIndex.store(readTarget, ordering: .releasing)
         tagReadIndex.store(tagTarget, ordering: .releasing)
         position.store(positionTarget, ordering: .relaxed)
         appliedFlushSequence.store(sequence, ordering: .relaxed)
         appliedFlushToken.store(token, ordering: .releasing)
+        return true
     }
 
     private func updatePosition(readIndex r: Int) {

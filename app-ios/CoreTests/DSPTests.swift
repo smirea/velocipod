@@ -9,11 +9,11 @@ struct DSPTests {
         let mapper = TimelineMapper.standard
         let sixtyFiveHours = 65.0 * 3600.0
         let frames = mapper.frames(forSeconds: sixtyFiveHours)
-        #expect(frames == 10_319_400_000)
+        #expect(frames == 11_232_000_000)
         #expect(frames > Int64(UInt32.max))
         #expect(mapper.seconds(forFrames: frames) == sixtyFiveHours)
 
-        let nearEnd: Int64 = 10_319_399_999
+        let nearEnd: Int64 = 11_231_999_999
         #expect(mapper.frames(forSeconds: mapper.seconds(forFrames: nearEnd)) == nearEnd)
         #expect(mapper.frames(forSeconds: -3) == 0)
         #expect(mapper.frames(forSeconds: .nan) == 0)
@@ -32,6 +32,82 @@ struct DSPTests {
         let continuous = Signal.speech(pattern: [(8.0, true)])
         let speech = Self.runSmartSpeed(continuous, strength: .normal)
         #expect(Double(speech.outputFrames) / Double(continuous.count) > 0.99)
+    }
+
+    @Test("Smart Speed never lets continuous speech lift the silence floor into quiet speakers or bypass off mode")
+    func smartSpeedProtectsQuietSpeakersAfterBanter() {
+        var analyzer = SmartSpeedAnalyzer()
+        for _ in 0..<(50 * 30) {
+            _ = analyzer.analyze(rms: 0.125, strength: .normal) // 30s of continuous -18 dBFS speech
+        }
+        #expect(analyzer.noiseFloorDB <= -42.0)
+        let quietCompressed = (0..<100).filter { _ in analyzer.analyze(rms: 0.0316, strength: .normal) > 1.0 }
+        #expect(quietCompressed.isEmpty)
+
+        let signal = Signal.tone(amplitude: 0.2, seconds: 0.5)
+        let offProc = SmartSpeedProcessor(strength: .off)
+        var out: [Float] = []
+        signal.left.withUnsafeBufferPointer { l in
+            signal.right.withUnsafeBufferPointer { r in
+                offProc.process(left: l.baseAddress!, right: r.baseAddress!, frameCount: signal.count, sourceStartFrame: 0) { block in
+                    out.append(contentsOf: UnsafeBufferPointer(start: block.left, count: block.frameCount))
+                }
+            }
+        }
+        offProc.drain { block in
+            out.append(contentsOf: UnsafeBufferPointer(start: block.left, count: block.frameCount))
+        }
+        #expect(out == signal.left)
+    }
+
+    @Test("WSOLA passes 1.0x audio through bit-identically and switches playback rates smoothly across 0.75x to 2.5x")
+    func wsolaPassthroughAndRateTransitions() {
+        let signal = Signal.tone(amplitude: 0.25, seconds: 2.0, frequency: 300)
+        let passthrough = Self.runWSOLA(signal) { _ in 1.0 }
+        #expect(passthrough.left == signal.left)
+        #expect(passthrough.right == signal.right)
+
+        let fast = Self.runWSOLA(signal) { _ in 1.5 }
+        let ratio = Double(signal.count) / Double(fast.count)
+        #expect(abs(ratio - 1.5) < 0.05)
+
+        let refMaxStep = zip(signal.left, signal.left.dropFirst()).map { abs($1 - $0) }.max() ?? 0
+        let swept = Self.runWSOLA(signal) { chunk in
+            switch chunk / 30 {
+            case 0: 1.0
+            case 1: 1.25
+            case 2: 1.5
+            case 3: 2.5
+            case 4: 1.0
+            default: 0.75
+            }
+        }
+        let sweptMaxStep = zip(swept.left, swept.left.dropFirst()).map { abs($1 - $0) }.max() ?? 0
+        #expect(sweptMaxStep <= refMaxStep * 1.5)
+    }
+
+    @Test("Lookahead Voice Boost enforces the -1 dBFS ceiling on sudden plosives without hard-clipping transients")
+    func lookaheadLimiterAvoidsHardClippingPlosives() {
+        let sr = Signal.sampleRate
+        var left = [Float](repeating: 0, count: Int(sr))
+        for i in 0..<left.count {
+            let t = Double(i) / sr
+            let phase = t.truncatingRemainder(dividingBy: 0.1)
+            let env = (phase >= 0.04 && phase < 0.055) ? (0.06 + 1.52 * sin(Double.pi * (phase - 0.04) / 0.015)) : 0.06
+            left[i] = Float(env * sin(2 * Double.pi * 300.0 * t))
+        }
+        var right = left
+        let refKink = Self.maxSecondDifference(left)
+
+        var boost = StaticLUFSVoiceBoost(sampleRate: sr, measuredLUFS: StaticLUFSVoiceBoost.defaultTargetLUFS)
+        left.withUnsafeMutableBufferPointer { l in
+            right.withUnsafeMutableBufferPointer { r in
+                boost.processInPlace(left: l.baseAddress!, right: r.baseAddress!, frameCount: l.count)
+            }
+        }
+        let peak = left.map(abs).max() ?? 0
+        #expect(peak <= 0.892)
+        #expect(Self.maxSecondDifference(left) <= refKink * 1.5)
     }
 
     @Test("Measured-loudness Voice Boost brings quiet and loud audio toward -14 LUFS without clipping")
@@ -128,10 +204,49 @@ struct DSPTests {
         run.savedFrames = processor.savedSourceFrames
         return run
     }
+
+    private static func runWSOLA(_ signal: Signal, rateForChunk: (Int) -> Float) -> Signal {
+        let stretcher = WSOLATimeStretcher(sampleRate: Signal.sampleRate)
+        var readPos = 0
+        var outL: [Float] = []
+        var outR: [Float] = []
+        var bufL = [Float](repeating: 0, count: 512)
+        var bufR = [Float](repeating: 0, count: 512)
+        var chunkIndex = 0
+        while true {
+            let rate = rateForChunk(chunkIndex)
+            let produced = bufL.withUnsafeMutableBufferPointer { lp in
+                bufR.withUnsafeMutableBufferPointer { rp in
+                    stretcher.render(left: lp.baseAddress!, right: rp.baseAddress!, frameCount: 512, rate: rate) { dstL, dstR, maxF in
+                        let avail = min(maxF, signal.count - readPos)
+                        guard avail > 0 else { return 0 }
+                        signal.left.withUnsafeBufferPointer { dstL.update(from: $0.baseAddress! + readPos, count: avail) }
+                        signal.right.withUnsafeBufferPointer { dstR.update(from: $0.baseAddress! + readPos, count: avail) }
+                        readPos += avail
+                        return avail
+                    }
+                }
+            }
+            if produced == 0 { break }
+            outL.append(contentsOf: bufL[0..<produced])
+            outR.append(contentsOf: bufR[0..<produced])
+            chunkIndex += 1
+        }
+        return Signal(left: outL, right: outR)
+    }
+
+    private static func maxSecondDifference(_ samples: [Float]) -> Float {
+        guard samples.count >= 3 else { return 0 }
+        var maxVal: Float = 0
+        for i in 1..<(samples.count - 1) {
+            maxVal = max(maxVal, abs(samples[i + 1] - 2 * samples[i] + samples[i - 1]))
+        }
+        return maxVal
+    }
 }
 
 private struct Signal {
-    static let sampleRate = 44_100.0
+    static let sampleRate = TimelineMapper.standard.sampleRateHz
 
     var left: [Float]
     var right: [Float]
