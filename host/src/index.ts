@@ -13,6 +13,7 @@ import {
   episodeArchivePaths,
   findExistingAudioPath,
   inspectDrive,
+  isAdSkippingEnabledForPodcast,
   measureArchive,
   planHostArchive,
   planPendingMirrorSync,
@@ -130,20 +131,29 @@ async function main() {
   const reconcileArchiveWithMirrors = () => {
     const drive = ensureArchiveLayout(archiveDir);
     if (!drive.mounted) return;
+    const podcasts = new Map(store.readPodcasts().map((p) => [p.id, p]));
     const episodes = new Map(store.readEpisodes().map((e) => [e.id, e]));
     const states = store.readMediaStates();
     const mirrors = store.readMirrors();
+    const hostSettings = store.readHostSettings();
     const now = new Date().toISOString();
     for (const mirror of mirrors.values()) {
       const ep = episodes.get(mirror.id);
       const state = states.get(mirror.id);
       const done = Boolean(state && (state.isFinished || state.isArchived));
+      const adSkippingEnabled = ep ? isAdSkippingEnabledForPodcast(podcasts.get(ep.podcastId), hostSettings) : false;
       if (mirror.status === "processing") {
         // Recover cleanly if a previous host run was killed mid-episode.
-        store.upsertMirror({ ...mirror, status: "pending", error: null, updatedAt: now });
-        if (ep && !done) requestedIds.add(mirror.id);
+        if (ep && !done && adSkippingEnabled) {
+          store.upsertMirror({ ...mirror, status: "pending", error: null, updatedAt: now });
+          requestedIds.add(mirror.id);
+        } else if (!mirror.processedAt && mirror.audioSizeBytes === 0) {
+          store.deleteMirror(mirror.id);
+        } else {
+          store.upsertMirror({ ...mirror, status: "evicted", error: null, updatedAt: now });
+        }
       } else if (mirror.status === "pending") {
-        if (ep && !done) requestedIds.add(mirror.id);
+        if (ep && !done && adSkippingEnabled) requestedIds.add(mirror.id);
       } else if (mirror.status === "ready" && ep) {
         const audioPath = findExistingAudioPath(archiveDir, ep.podcastId, ep.id, ep.audioUrl);
         if (!audioPath) {
@@ -483,6 +493,17 @@ async function main() {
   });
 
   store.onChange((tables) => {
+    if (tables.has("podcasts") || tables.has("settings")) {
+      const podcasts = new Map(store.readPodcasts().map((p) => [p.id, p]));
+      const episodes = new Map(store.readEpisodes().map((e) => [e.id, e]));
+      const hostSettings = store.readHostSettings();
+      for (const id of requestedIds) {
+        const ep = episodes.get(id);
+        if (ep && !isAdSkippingEnabledForPodcast(podcasts.get(ep.podcastId), hostSettings)) {
+          requestedIds.delete(id);
+        }
+      }
+    }
     if (
       tables.has("episodes") ||
       tables.has("podcasts") ||

@@ -501,15 +501,26 @@ final class DownloadCenter: DownloadCenterProtocol {
         }
         let allowCell = item.allowsCellular || allowCellularOverride
         Task {
-            let lookup = try? await store.read { db in
-                (
-                    episode: try Episode.fetchOne(db, key: item.id),
+            let lookup = try? await store.read { db -> (
+                episode: Episode?,
+                podcast: Podcast?,
+                mirror: EpisodeMirror?,
+                host: HostStatus?,
+                settings: AppSettings
+            ) in
+                let ep = try Episode.fetchOne(db, key: item.id)
+                let podcastId = (item.podcastId?.isEmpty == false ? item.podcastId : nil) ?? ep?.podcastId
+                let podcast = try podcastId.flatMap { try Podcast.fetchOne(db, key: $0) }
+                return (
+                    episode: ep,
+                    podcast: podcast,
                     mirror: try EpisodeMirror.fetchOne(db, key: item.id),
                     host: try HostStatus.current.fetch(db),
                     settings: try AppSettings.current.fetch(db)
                 )
             }
-            if let host = lookup?.host, !host.endpointUrl.isEmpty, lookup?.settings.host.adSkippingEnabled == true, lastHostCheckAt == nil {
+            let effectiveAdSkipping = lookup?.settings.skipsAds(for: lookup?.podcast) ?? true
+            if let host = lookup?.host, !host.endpointUrl.isEmpty, effectiveAdSkipping, lastHostCheckAt == nil {
                 _ = await checkHostStatus(force: false)
             }
             let episode = lookup?.episode ?? Episode(id: item.id, podcastId: item.podcastId ?? "", guid: item.id, title: item.title, audioUrl: remoteURL.absoluteString)
@@ -518,7 +529,7 @@ final class DownloadCenter: DownloadCenterProtocol {
                 mirror: lookup?.mirror,
                 host: lookup?.host,
                 hostReachable: hostReachable,
-                adSkippingEnabled: lookup?.settings.host.adSkippingEnabled ?? true,
+                adSkippingEnabled: effectiveAdSkipping,
                 isImmediate: true
             )
             let source: StorageSource
@@ -739,10 +750,18 @@ final class DownloadCenter: DownloadCenterProtocol {
             mirrors: [EpisodeMirror]
         ) in
             let locals = try LocalMedia.fetchAll(db)
-            let originEpisodeIds = locals
-                .filter { $0.mediaKind == .episode && $0.state == .downloaded && $0.audioSource == .origin }
-                .map(\.mediaId)
-            let episodes = originEpisodeIds.isEmpty ? [] : try Episode.fetchAll(db, keys: originEpisodeIds)
+            let mirrors = try EpisodeMirror.fetchAll(db)
+            var episodeIds = Set(
+                locals
+                    .filter { $0.mediaKind == .episode && $0.state == .downloaded && $0.audioSource == .origin }
+                    .map(\.mediaId)
+            )
+            if retryFailed {
+                for mirror in mirrors where mirror.status == .failed {
+                    episodeIds.insert(mirror.id)
+                }
+            }
+            let episodes = episodeIds.isEmpty ? [] : try Episode.fetchAll(db, keys: Array(episodeIds))
             let podcastIds = Set(episodes.map(\.podcastId))
             let podcasts = podcastIds.isEmpty ? [] : try Podcast.fetchAll(db, keys: podcastIds)
             return (
@@ -752,7 +771,7 @@ final class DownloadCenter: DownloadCenterProtocol {
                 episodes: episodes,
                 local: locals,
                 states: try MediaState.fetchAll(db),
-                mirrors: try EpisodeMirror.fetchAll(db)
+                mirrors: mirrors
             )
         }
         guard let fetched else { return }
@@ -790,7 +809,10 @@ final class DownloadCenter: DownloadCenterProtocol {
 
         pruneRequestedHostMirrors(host: hostStatus, localMap: localMap, statesMap: statesMap, mirrorsMap: mirrorsMap)
 
-        let adSkippingEnabled = settings.host.adSkippingEnabled
+        let skipsAds: (String) -> Bool = { episodeId in
+            let podcast = episodesMap[episodeId].flatMap { podcastsMap[$0.podcastId] }
+            return settings.skipsAds(for: podcast)
+        }
         var updatedLocalMap = localMap
 
         // 1. Lazily hash pre-host RSS downloads when a ready mirror exists so static feeds promote without re-downloading.
@@ -798,7 +820,7 @@ final class DownloadCenter: DownloadCenterProtocol {
             localMedia: updatedLocalMap,
             states: statesMap,
             mirrors: mirrorsMap,
-            adSkippingEnabled: adSkippingEnabled
+            isAdSkippingEnabled: skipsAds
         )
         for mediaId in needHash {
             let fileURL = LocalMedia.fileURL(mediaId: mediaId, mediaKind: .episode)
@@ -813,18 +835,19 @@ final class DownloadCenter: DownloadCenterProtocol {
         }
 
         // 2. Ask the reachable Mac host to process downloaded RSS fallbacks that don't have an active mirror yet.
-        if isOnline, hostReachable, let host = hostStatus, !host.endpointUrl.isEmpty, host.driveMounted, adSkippingEnabled {
+        if isOnline, hostReachable, let host = hostStatus, !host.endpointUrl.isEmpty, host.driveMounted {
             var toRequest = Set(HostDownloadDecision.episodesNeedingHostProcessing(
                 localMedia: updatedLocalMap,
                 states: statesMap,
                 mirrors: mirrorsMap,
                 host: host,
                 hostReachable: hostReachable,
-                adSkippingEnabled: adSkippingEnabled,
+                isAdSkippingEnabled: skipsAds,
                 includeFailed: retryFailed
             ))
             if retryFailed {
                 for mirror in mirrorsMap.values where mirror.status == .failed {
+                    guard skipsAds(mirror.id) else { continue }
                     let state = statesMap[mirror.id]
                     if state?.isFinished != true && state?.isArchived != true {
                         toRequest.insert(mirror.id)
@@ -853,7 +876,7 @@ final class DownloadCenter: DownloadCenterProtocol {
             host: hostStatus,
             hostReachable: hostReachable,
             activeMediaId: activeMediaIdProvider(),
-            adSkippingEnabled: adSkippingEnabled
+            isAdSkippingEnabled: skipsAds
         )
         let hostEndpoint = hostStatus?.endpointUrl
 

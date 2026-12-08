@@ -560,4 +560,110 @@ struct HostDownloadDecisionTests {
             "ep-dai",
         ])
     }
+
+    @MainActor
+    @Test("Per-podcast ad skip overrides inherit global setting when nil and override it when explicitly enabled or disabled")
+    func perPodcastAdSkipOverrides() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "velocipod-podcast-adskip-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try LocalStore(unsyncedAt: dir.appending(path: "test.sqlite"))
+
+        let showInherit = Podcast(id: "show-inherit", feedUrl: "https://a.test/inherit", title: "Inherit")
+        let showOff = Podcast(id: "show-off", feedUrl: "https://a.test/off", title: "Off", overrides: PodcastOverrides(adSkipping: false))
+        let showOn = Podcast(id: "show-on", feedUrl: "https://a.test/on", title: "On", overrides: PodcastOverrides(adSkipping: true))
+
+        // Legacy JSON missing `adSkipping` decodes cleanly as nil (inherit).
+        let legacyJSON = #"{"introSkipSeconds":15,"outroSkipSeconds":0,"priority":1,"sortOrder":"newestFirst","notificationsEnabled":false,"cellularOverride":"inherit"}"#
+        let decodedLegacy = try RowJSON.decoder.decode(PodcastOverrides.self, from: Data(legacyJSON.utf8))
+        #expect(decodedLegacy.adSkipping == nil)
+
+        var globalOn = AppSettings()
+        globalOn.host.adSkippingEnabled = true
+        var globalOff = AppSettings()
+        globalOff.host.adSkippingEnabled = false
+
+        let mirror = makeMirror(id: "ep-1", hash: "sha-1")
+        let mirrorLocal = LocalMedia(mediaId: "ep-1", mediaKind: .episode, state: .downloaded, audioSource: .mirror, audioHash: "sha-1")
+
+        #expect(HostDownloadDecision.effectiveAdSkips(mirror: mirror, local: mirrorLocal, settings: globalOn, podcast: showInherit).count == 1)
+        #expect(HostDownloadDecision.effectiveAdSkips(mirror: mirror, local: mirrorLocal, settings: globalOn, podcast: showOff).isEmpty)
+        #expect(HostDownloadDecision.effectiveAdSkips(mirror: mirror, local: mirrorLocal, settings: globalOff, podcast: showInherit).isEmpty)
+        #expect(HostDownloadDecision.effectiveAdSkips(mirror: mirror, local: mirrorLocal, settings: globalOff, podcast: showOn).count == 1)
+
+        // Per-episode predicate filtering across hash backfill, host processing, and mirror upgrades.
+        let host = makeHost()
+        let locals = [
+            "ep-inherit": LocalMedia(mediaId: "ep-inherit", mediaKind: .episode, state: .downloaded, audioSource: .origin, audioHash: nil),
+            "ep-off": LocalMedia(mediaId: "ep-off", mediaKind: .episode, state: .downloaded, audioSource: .origin, audioHash: nil),
+            "ep-on": LocalMedia(mediaId: "ep-on", mediaKind: .episode, state: .downloaded, audioSource: .origin, audioHash: nil),
+        ]
+        let readyMirrors = [
+            "ep-inherit": makeMirror(id: "ep-inherit", hash: "h1"),
+            "ep-off": makeMirror(id: "ep-off", hash: "h2"),
+            "ep-on": makeMirror(id: "ep-on", hash: "h3"),
+        ]
+        let podcastByEp = ["ep-inherit": showInherit, "ep-off": showOff, "ep-on": showOn]
+        let predicateGlobalOn: (String) -> Bool = { globalOn.skipsAds(for: podcastByEp[$0]) }
+        let predicateGlobalOff: (String) -> Bool = { globalOff.skipsAds(for: podcastByEp[$0]) }
+
+        #expect(HostDownloadDecision.episodesNeedingHash(localMedia: locals, states: [:], mirrors: readyMirrors, isAdSkippingEnabled: predicateGlobalOn) == ["ep-inherit", "ep-on"])
+        #expect(HostDownloadDecision.episodesNeedingHash(localMedia: locals, states: [:], mirrors: readyMirrors, isAdSkippingEnabled: predicateGlobalOff) == ["ep-on"])
+
+        #expect(HostDownloadDecision.episodesNeedingHostProcessing(localMedia: locals, states: [:], mirrors: [:], host: host, hostReachable: true, isAdSkippingEnabled: predicateGlobalOn) == ["ep-inherit", "ep-on"])
+        #expect(HostDownloadDecision.episodesNeedingHostProcessing(localMedia: locals, states: [:], mirrors: [:], host: host, hostReachable: true, isAdSkippingEnabled: predicateGlobalOff) == ["ep-on"])
+
+        let upgradesOn = HostDownloadDecision.upgradeCandidates(localMedia: locals, states: [:], mirrors: readyMirrors, host: host, hostReachable: true, activeMediaId: nil, isAdSkippingEnabled: predicateGlobalOn)
+        #expect(upgradesOn.map {
+            switch $0 {
+            case .markAsMirror(let id), .redownloadFromMirror(let id, _): id
+            }
+        } == ["ep-inherit", "ep-on"])
+
+        let upgradesOff = HostDownloadDecision.upgradeCandidates(localMedia: locals, states: [:], mirrors: readyMirrors, host: host, hostReachable: true, activeMediaId: nil, isAdSkippingEnabled: predicateGlobalOff)
+        #expect(upgradesOff.map {
+            switch $0 {
+            case .markAsMirror(let id), .redownloadFromMirror(let id, _): id
+            }
+        } == ["ep-on"])
+
+        // Database queries (HostNoticeSnapshot + HostPendingEpisodeInput) exclude shows with ad skipping Off
+        // and still surface shows overridden On even when global ad skipping is Off.
+        store.put(host)
+        store.put(showInherit)
+        store.put(showOff)
+        store.put(showOn)
+        store.put(Episode(id: "ep-inherit", podcastId: "show-inherit", guid: "ep-inherit", title: "Inherit", publishedAt: now, audioUrl: "https://a.test/1.mp3"))
+        store.put(Episode(id: "ep-off", podcastId: "show-off", guid: "ep-off", title: "Off", publishedAt: now, audioUrl: "https://a.test/2.mp3"))
+        store.put(Episode(id: "ep-on", podcastId: "show-on", guid: "ep-on", title: "On", publishedAt: now, audioUrl: "https://a.test/3.mp3"))
+        store.saveLocalMedia(LocalMedia(mediaId: "ep-inherit", mediaKind: .episode, state: .downloaded, audioSource: .origin))
+        store.saveLocalMedia(LocalMedia(mediaId: "ep-off", mediaKind: .episode, state: .downloaded, audioSource: .origin))
+        store.saveLocalMedia(LocalMedia(mediaId: "ep-on", mediaKind: .episode, state: .downloaded, audioSource: .origin))
+        try await store.write { _ in }.value
+
+        let snapGlobalOn = try store.readBlocking { try HostNoticeSnapshot.current.fetch($0) }
+        #expect(snapGlobalOn.upgradeableFallbackEpisodeIds == ["ep-inherit", "ep-on"])
+        let pendingGlobalOn = HostDownloadDecision.pendingEpisodes(
+            inputs: try store.readBlocking { try HostPendingEpisodeInput.candidates.fetch($0) },
+            host: snapGlobalOn.host,
+            hostReachable: true,
+            onWiFi: true,
+            adSkippingEnabled: true
+        )
+        #expect(Set(pendingGlobalOn.map(\.id)) == ["ep-inherit", "ep-on"])
+
+        store.updateSettings { $0.host.adSkippingEnabled = false }
+        try await store.write { _ in }.value
+
+        let snapGlobalOff = try store.readBlocking { try HostNoticeSnapshot.current.fetch($0) }
+        #expect(snapGlobalOff.adSkippingEnabled == true)
+        #expect(snapGlobalOff.upgradeableFallbackEpisodeIds == ["ep-on"])
+        let pendingGlobalOff = HostDownloadDecision.pendingEpisodes(
+            inputs: try store.readBlocking { try HostPendingEpisodeInput.candidates.fetch($0) },
+            host: snapGlobalOff.host,
+            hostReachable: true,
+            onWiFi: true,
+            adSkippingEnabled: false
+        )
+        #expect(pendingGlobalOff.map(\.id) == ["ep-on"])
+    }
 }

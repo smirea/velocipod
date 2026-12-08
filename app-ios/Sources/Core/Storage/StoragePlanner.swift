@@ -162,7 +162,7 @@ enum StoragePlanner {
     }
 
     static func plan(_ input: StoragePlannerInput) -> StoragePlan {
-        let appSettings = AppSettings(storage: input.settings, podcasts: input.podcastSettings)
+        let appSettings = AppSettings(storage: input.settings, podcasts: input.podcastSettings, host: input.hostSettings)
         let podcastsById = Dictionary(input.podcasts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let queueIndex = Dictionary(input.queueItemIds.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
 
@@ -197,7 +197,7 @@ enum StoragePlanner {
                     mirror: input.mirrors[episode.id],
                     host: input.hostStatus,
                     hostReachable: input.hostReachable,
-                    adSkippingEnabled: input.hostSettings.adSkippingEnabled,
+                    adSkippingEnabled: appSettings.skipsAds(for: podcast),
                     isImmediate: isImmediate,
                     now: input.now
                 )
