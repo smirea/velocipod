@@ -87,11 +87,9 @@ struct MiniPlayerBar: View {
     @ViewBuilder
     private func miniArtwork(item: PlayableItem) -> some View {
         CoverArtworkView(
-            key: item.coverKey ?? item.artworkURL?.absoluteString,
+            item: item,
             downloadCenter: downloadCenter,
             cornerRadius: 7,
-            placeholderSymbol: item.mediaKind == .audiobook ? "book.closed.fill" : "dot.radiowaves.left.and.right",
-            tint: item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent,
             targetPixels: 120
         )
         .frame(width: 36, height: 36)

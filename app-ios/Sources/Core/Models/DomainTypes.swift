@@ -259,6 +259,7 @@ struct PlayableItem: Identifiable, Hashable, Sendable {
     let remoteAudioURL: URL?
     let coverKey: String?
     let artworkURL: URL?
+    let fallbackArtworkURL: URL?
     let pdfKey: String?
     let transcriptKey: String?
     let summary: String
@@ -266,6 +267,60 @@ struct PlayableItem: Identifiable, Hashable, Sendable {
     let initialPositionSeconds: Double
     let effectiveConfig: EffectivePlaybackConfig
     let allowsCellular: Bool
+
+    init(
+        id: String,
+        mediaKind: MediaKind,
+        title: String,
+        subtitle: String,
+        author: String,
+        podcastId: String?,
+        durationSeconds: Double,
+        sampleRateHz: Int,
+        integratedLufs: Double?,
+        chapters: [MediaChapter],
+        skipSegments: [SkipSegment],
+        mediaKey: String?,
+        remoteAudioURL: URL?,
+        coverKey: String?,
+        artworkURL: URL?,
+        fallbackArtworkURL: URL? = nil,
+        pdfKey: String?,
+        transcriptKey: String?,
+        summary: String,
+        audioSizeBytes: Int64,
+        initialPositionSeconds: Double,
+        effectiveConfig: EffectivePlaybackConfig,
+        allowsCellular: Bool
+    ) {
+        self.id = id
+        self.mediaKind = mediaKind
+        self.title = title
+        self.subtitle = subtitle
+        self.author = author
+        self.podcastId = podcastId
+        self.durationSeconds = durationSeconds
+        self.sampleRateHz = sampleRateHz
+        self.integratedLufs = integratedLufs
+        self.chapters = chapters
+        self.skipSegments = skipSegments
+        self.mediaKey = mediaKey
+        self.remoteAudioURL = remoteAudioURL
+        self.coverKey = coverKey
+        self.artworkURL = artworkURL
+        self.fallbackArtworkURL = fallbackArtworkURL
+        self.pdfKey = pdfKey
+        self.transcriptKey = transcriptKey
+        self.summary = summary
+        self.audioSizeBytes = audioSizeBytes
+        self.initialPositionSeconds = initialPositionSeconds
+        self.effectiveConfig = effectiveConfig
+        self.allowsCellular = allowsCellular
+    }
+
+    var artworkKeys: [String] {
+        ArtworkKeys.ordered([coverKey, artworkURL?.absoluteString, fallbackArtworkURL?.absoluteString])
+    }
 
     var isLongFormAudiobook: Bool {
         mediaKind == .audiobook && durationSeconds > 7200 && !chapters.isEmpty

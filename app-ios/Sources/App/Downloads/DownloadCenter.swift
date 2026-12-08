@@ -61,9 +61,9 @@ final class DownloadCenter: DownloadCenterProtocol {
     @ObservationIgnored private(set) var activeProgress: [String: Double] = [:]
     /// Changes only when a download starts, finishes, cancels, or fails — never on progress ticks.
     private(set) var activeDownloadIds: Set<String> = []
-    private(set) var onWiFi = true
+    private(set) var onWiFi = !DownloadCenter.forcesOffline
     /// Any usable network path. Offline, only downloaded media can play, so lists gray out the rest.
-    private(set) var isOnline = true
+    private(set) var isOnline = !DownloadCenter.forcesOffline
     private(set) var lastPlan: StoragePlan?
     private(set) var availableDiskBytes: Int64 = 0
     /// Live reachability of the user's home Mac mirror over Tailscale (or loopback in local dev).
@@ -92,6 +92,7 @@ final class DownloadCenter: DownloadCenterProtocol {
     @ObservationIgnored private var hostProcessRequestedAt: [String: Date] = [:]
     @ObservationIgnored private var hostRequestExpiryTask: Task<Void, Never>?
     @ObservationIgnored private var coverTasks: [String: Task<URL?, Never>] = [:]
+    @ObservationIgnored private var coverPrefetchTask: Task<Void, Never>?
     @ObservationIgnored private var loudnessQueue: [(mediaId: String, kind: MediaKind)] = []
     @ObservationIgnored private var loudnessScanTask: Task<Void, Never>?
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
@@ -476,6 +477,7 @@ final class DownloadCenter: DownloadCenterProtocol {
     // MARK: - DownloadCenterProtocol
 
     func download(item: PlayableItem, manual: Bool, allowCellularOverride: Bool) {
+        prefetchCovers(item.artworkKeys)
         if item.mediaKind == .audiobook, let key = item.mediaKey {
             enqueue(
                 mediaId: item.id, kind: .audiobook, source: .r2(key: key), expectedBytes: item.audioSizeBytes,
@@ -678,11 +680,40 @@ final class DownloadCenter: DownloadCenterProtocol {
             )
         }
 
+        let podcastsById = Dictionary(computed.snapshot.podcasts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let episodesById = Dictionary(computed.snapshot.episodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let booksById = Dictionary(computed.snapshot.audiobooks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+
+        if onWiFi {
+            var artworkKeys: [String] = []
+            for local in computed.localMap.values where local.state == .downloaded || local.state == .downloading {
+                switch local.mediaKind {
+                case .episode:
+                    if let episode = episodesById[local.mediaId] {
+                        artworkKeys.append(contentsOf: ArtworkKeys.forEpisode(
+                            episodeArtworkUrl: episode.artworkUrl,
+                            podcastArtworkUrl: podcastsById[episode.podcastId]?.artworkUrl
+                        ))
+                    }
+                case .audiobook:
+                    if let book = booksById[local.mediaId] {
+                        artworkKeys.append(contentsOf: ArtworkKeys.forAudiobook(coverKey: book.coverKey))
+                    }
+                }
+            }
+            for podcast in computed.snapshot.podcasts where podcast.isSubscribed {
+                if let showURL = ArtworkKeys.validRemoteURL(podcast.artworkUrl)?.absoluteString {
+                    artworkKeys.append(showURL)
+                }
+            }
+            scheduleMissingCoverPrefetch(artworkKeys)
+        }
+
         await syncHostMirrors(
             settings: computed.snapshot.settings,
             hostStatus: computed.snapshot.hostStatus,
-            podcastsMap: Dictionary(computed.snapshot.podcasts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }),
-            episodesMap: Dictionary(computed.snapshot.episodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }),
+            podcastsMap: podcastsById,
+            episodesMap: episodesById,
             localMap: computed.localMap,
             statesMap: computed.statesMap,
             mirrorsMap: computed.mirrorsMap,
@@ -1041,6 +1072,12 @@ final class DownloadCenter: DownloadCenterProtocol {
             _ = try? await write.value
             onDownloadFinished?(ref.mediaId)
             if ref.kind == .episode {
+                let episodeArtworkKeys = (try? await store.read { db -> [String] in
+                    guard let ep = try Episode.fetchOne(db, key: ref.mediaId) else { return [] }
+                    let podcast = try Podcast.fetchOne(db, key: ep.podcastId)
+                    return ArtworkKeys.forEpisode(episodeArtworkUrl: ep.artworkUrl, podcastArtworkUrl: podcast?.artworkUrl)
+                }) ?? []
+                prefetchCovers(episodeArtworkKeys)
                 if headerHash == nil {
                     let fileURL = LocalMedia.fileURL(mediaId: ref.mediaId, mediaKind: .episode)
                     if let sha = await Self.computeSHA256(of: fileURL) {
@@ -1070,9 +1107,12 @@ final class DownloadCenter: DownloadCenterProtocol {
                     }
                 }
                 enqueueLoudnessScan(mediaId: ref.mediaId, kind: ref.kind)
-            } else if let key = try? await store.read({ db in try Audiobook.fetchOne(db, key: ref.mediaId)?.transcriptKey }) {
-                // A downloaded book should show its transcript offline too.
-                _ = try? await Self.transcript(key: key)
+            } else if let book = try? await store.read({ db in try Audiobook.fetchOne(db, key: ref.mediaId) }) {
+                prefetchCovers(ArtworkKeys.forAudiobook(coverKey: book.coverKey))
+                if let key = book.transcriptKey {
+                    // A downloaded book should show its transcript offline too.
+                    _ = try? await Self.transcript(key: key)
+                }
             }
         }
     }
@@ -1168,25 +1208,28 @@ final class DownloadCenter: DownloadCenterProtocol {
     func fetchCoverIfNeeded(key: String) async -> URL? {
         if let running = coverTasks[key] { return await running.value }
         let request: URLRequest
-        if key.hasPrefix("http://") || key.hasPrefix("https://") {
+        let lower = key.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
             guard let url = URL(string: key) else { return nil }
-            request = URLRequest(url: url)
+            request = URLRequest(url: url, timeoutInterval: 15)
         } else {
             guard let r2 = Self.request(for: .r2(key: key)) else { return nil }
             request = r2
         }
         let destination = Self.coverFileURL(for: key)
         let gate = coverGate
+        let online = isOnline
         let task = Task<URL?, Never>.detached(priority: .utility) {
             if let existing = Self.cachedCoverURLNonisolated(for: key) { return existing }
-            guard !Task.isCancelled else { return nil }
+            guard online, !Task.isCancelled else { return nil }
             await gate.acquire()
             defer { Task { await gate.release() } }
             if let existing = Self.cachedCoverURLNonisolated(for: key) { return existing }
             guard !Task.isCancelled else { return nil }
             do {
                 let (data, response) = try await URLSession.shared.data(for: request)
-                guard (response as? HTTPURLResponse)?.statusCode ?? 200 < 300 else { return nil }
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+                guard (200..<300).contains(status) else { return nil }
                 return try Self.writeDownsampled(data, to: destination) ? destination : nil
             } catch {
                 Self.log.error("Cover fetch failed for \(key, privacy: .public): \(String(describing: error))")
@@ -1197,6 +1240,41 @@ final class DownloadCenter: DownloadCenterProtocol {
         let result = await task.value
         coverTasks[key] = nil
         return result
+    }
+
+    /// Prefetches artwork into the disk cache so downloaded items keep their covers offline even if
+    /// their rows were never scrolled on screen before going offline.
+    func prefetchCovers(_ keys: [String]) {
+        guard isOnline else { return }
+        let ordered = ArtworkKeys.ordered(keys)
+        guard !ordered.isEmpty else { return }
+        Task { [weak self] in
+            let missing = await Task.detached(priority: .utility) {
+                ordered.filter { Self.cachedCoverURLNonisolated(for: $0) == nil }
+            }.value
+            guard let self, self.isOnline else { return }
+            for key in missing {
+                guard self.isOnline else { return }
+                _ = await self.fetchCoverIfNeeded(key: key)
+            }
+        }
+    }
+
+    private func scheduleMissingCoverPrefetch(_ keys: [String]) {
+        coverPrefetchTask?.cancel()
+        guard onWiFi else { return }
+        let ordered = ArtworkKeys.ordered(keys)
+        guard !ordered.isEmpty else { return }
+        coverPrefetchTask = Task { [weak self] in
+            let missing = await Task.detached(priority: .utility) {
+                ordered.filter { Self.cachedCoverURLNonisolated(for: $0) == nil }
+            }.value
+            guard let self, !Task.isCancelled, self.onWiFi else { return }
+            for key in missing {
+                guard !Task.isCancelled, self.onWiFi else { return }
+                _ = await self.fetchCoverIfNeeded(key: key)
+            }
+        }
     }
 
     nonisolated static func coverFileURL(for key: String) -> URL {
@@ -1215,7 +1293,8 @@ final class DownloadCenter: DownloadCenterProtocol {
         ] as CFDictionary
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions) else { return false }
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let temp = destination.appendingPathExtension("tmp")
+        let temp = destination.appendingPathExtension("\(UUID().uuidString).tmp")
+        defer { try? FileManager.default.removeItem(at: temp) }
         guard let output = CGImageDestinationCreateWithURL(temp as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else { return false }
         CGImageDestinationAddImage(output, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
         guard CGImageDestinationFinalize(output) else { return false }

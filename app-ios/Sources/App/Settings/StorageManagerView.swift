@@ -7,7 +7,7 @@ struct StorageItem: Identifiable, Hashable, Sendable {
     let local: LocalMedia
     let title: String
     let subtitle: String
-    let artKey: String?
+    let artKeys: [String]
     let priority: DownloadPriority
 
     var id: String { local.mediaId }
@@ -23,7 +23,8 @@ struct StorageItem: Identifiable, Hashable, Sendable {
             let state = states[local.mediaId]
             if let book = books[local.mediaId] {
                 return StorageItem(
-                    local: local, title: book.title, subtitle: book.primaryAuthor, artKey: book.coverKey,
+                    local: local, title: book.title, subtitle: book.primaryAuthor,
+                    artKeys: ArtworkKeys.forAudiobook(coverKey: book.coverKey),
                     priority: state?.overrides.priority ?? .normal
                 )
             }
@@ -32,11 +33,11 @@ struct StorageItem: Identifiable, Hashable, Sendable {
                 let itemPriority = state?.overrides.priority ?? .normal
                 return StorageItem(
                     local: local, title: episode.title, subtitle: podcast?.title ?? "Podcast",
-                    artKey: episode.artworkUrl ?? podcast?.artworkUrl,
+                    artKeys: ArtworkKeys.forEpisode(episodeArtworkUrl: episode.artworkUrl, podcastArtworkUrl: podcast?.artworkUrl),
                     priority: itemPriority != .normal ? itemPriority : (podcast?.overrides.priority ?? .normal)
                 )
             }
-            return StorageItem(local: local, title: "Removed item", subtitle: local.mediaId, artKey: nil, priority: .low)
+            return StorageItem(local: local, title: "Removed item", subtitle: local.mediaId, artKeys: [], priority: .low)
         }
     }
 }
@@ -389,11 +390,13 @@ struct ActiveDownloadRow: View {
 
     @ViewBuilder
     private var artwork: some View {
-        if item.local.mediaKind == .audiobook {
-            CoverArtworkView(key: item.artKey, downloadCenter: downloadCenter, cornerRadius: Theme.tinyCornerRadius)
-        } else {
-            CoverArtworkView(podcastArtworkUrl: item.artKey, downloadCenter: downloadCenter, cornerRadius: Theme.tinyCornerRadius)
-        }
+        CoverArtworkView(
+            keys: item.artKeys,
+            downloadCenter: downloadCenter,
+            cornerRadius: Theme.tinyCornerRadius,
+            placeholderSymbol: item.local.mediaKind == .audiobook ? "book.closed.fill" : "dot.radiowaves.left.and.right",
+            tint: item.local.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent
+        )
     }
 
     private var statusText: String {
@@ -413,13 +416,13 @@ struct DownloadedItemRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Group {
-                if item.local.mediaKind == .audiobook {
-                    CoverArtworkView(key: item.artKey, downloadCenter: downloadCenter, cornerRadius: Theme.tinyCornerRadius)
-                } else {
-                    CoverArtworkView(podcastArtworkUrl: item.artKey, downloadCenter: downloadCenter, cornerRadius: Theme.tinyCornerRadius)
-                }
-            }
+            CoverArtworkView(
+                keys: item.artKeys,
+                downloadCenter: downloadCenter,
+                cornerRadius: Theme.tinyCornerRadius,
+                placeholderSymbol: item.local.mediaKind == .audiobook ? "book.closed.fill" : "dot.radiowaves.left.and.right",
+                tint: item.local.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent
+            )
             .frame(width: 40, height: 40)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title)

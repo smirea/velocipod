@@ -123,11 +123,10 @@ struct NowPlayingSheet: View {
         return ScrollView {
             VStack(spacing: 22) {
                 CoverArtworkView(
-                    key: item.coverKey ?? item.artworkURL?.absoluteString,
+                    item: item,
                     downloadCenter: downloadCenter,
                     cornerRadius: 20,
                     placeholderSymbol: item.mediaKind == .audiobook ? "book.closed.fill" : "waveform",
-                    tint: item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent,
                     targetPixels: 600
                 )
                 .frame(maxWidth: 270)

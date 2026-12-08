@@ -81,11 +81,10 @@ struct RootView: View {
                         onJumpToTab: { tab in selectedTab = tab }
                     ) { item, size in
                         CoverArtworkView(
-                            key: item.coverKey ?? item.artworkURL?.absoluteString,
+                            item: item,
                             downloadCenter: downloadCenter,
                             cornerRadius: size >= 56 ? Theme.smallCornerRadius : Theme.tinyCornerRadius,
-                            placeholderSymbol: item.mediaKind == .audiobook ? "book.closed.fill" : "dot.radiowaves.left.and.right",
-                            tint: item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent
+                            targetPixels: size >= 100 ? 480 : 240
                         )
                         .frame(width: size, height: size)
                     }
