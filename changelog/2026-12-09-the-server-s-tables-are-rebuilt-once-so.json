@@ -1,0 +1,4 @@
+{
+	"title": "The server's tables are rebuilt once so every later save writes fewer rows",
+	"internal": true
+}
