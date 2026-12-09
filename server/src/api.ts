@@ -1,4 +1,4 @@
-import { withBearer, type SyncResponse } from "sync-engine/core";
+import { REJECTED_HEADER, withBearer, type SyncResponse } from "sync-engine/core";
 import { isOwner } from "./auth";
 import type { Config } from "./config";
 import { FEEDBACK_ROUTE, feedbackAnswer, fileFeedbackIssue } from "./feedback";
@@ -65,7 +65,9 @@ export async function handle<Upgraded = never>(
     if (!(await isOwner(withBearer(request), app.config.ownerToken))) return unauthorized(request);
     const response = await app.engine(request);
     if (!(response instanceof Response)) return response;
-    if (route === "POST /api/sync" && response.status === 200) {
+    // Read only when the engine says writes were rejected: reading every answer here would cost this Worker its CPU
+    // and make the runtime compress the object's Brotli again, at a lower level.
+    if (route === "POST /api/sync" && response.status === 200 && response.headers.has(REJECTED_HEADER)) {
       return reportRejected(response, app.report);
     }
     return reportFailure(route, response, app.report);
