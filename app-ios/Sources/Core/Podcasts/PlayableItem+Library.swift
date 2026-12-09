@@ -14,6 +14,10 @@ extension PlayableItem {
         let transcriptKey = mirror?.hasTranscript == true
             ? HostDownloadDecision.mirrorTranscriptKey(episodeId: episode.id)
             : nil
+        let artwork = ArtworkKeys.episodeArtworkURLs(
+            episodeArtworkUrl: episode.artworkUrl,
+            podcastArtworkUrl: podcast?.artworkUrl
+        )
         return PlayableItem(
             id: episode.id,
             mediaKind: .episode,
@@ -29,7 +33,8 @@ extension PlayableItem {
             mediaKey: nil,
             remoteAudioURL: URL(string: episode.audioUrl),
             coverKey: nil,
-            artworkURL: (episode.artworkUrl ?? podcast?.artworkUrl).flatMap(URL.init(string:)),
+            artworkURL: artwork.primary,
+            fallbackArtworkURL: artwork.fallback,
             pdfKey: nil,
             transcriptKey: transcriptKey,
             summary: episode.summary,

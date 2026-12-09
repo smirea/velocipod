@@ -48,7 +48,8 @@ final class PlayerSession {
     @ObservationIgnored private var lastSyncedSmartSpeedSaved: Double = 0
     @ObservationIgnored private var lastChapterIndexForSleep: Int?
     @ObservationIgnored private var lastNowPlayingChapterIndex: Int?
-    private var artworkImageCache: (id: String, image: UIImage)?
+    private var artworkImageCache: (id: String, key: String, image: UIImage)?
+    @ObservationIgnored private var artworkTask: Task<Void, Never>?
     @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored private var restoreTask: Task<Void, Never>?
     @ObservationIgnored private var settingsObservation: AnyDatabaseCancellable?
@@ -192,6 +193,7 @@ final class PlayerSession {
             let rewound = max(0, snapshot.currentTimeSeconds - settings.playback.smartResumeSeconds)
             engine.seek(to: rewound, bypassSkipAtStart: false)
         }
+        if let currentItem { loadNowPlayingArtwork(for: currentItem) }
         engine.play()
     }
 
@@ -278,6 +280,9 @@ final class PlayerSession {
     }
 
     private func unload() {
+        artworkTask?.cancel()
+        artworkTask = nil
+        artworkImageCache = nil
         engine.stop()
         currentItem = nil
         isPlaying = false
@@ -371,6 +376,7 @@ final class PlayerSession {
             remoteAudioURL: existing.remoteAudioURL,
             coverKey: existing.coverKey,
             artworkURL: existing.artworkURL,
+            fallbackArtworkURL: existing.fallbackArtworkURL,
             pdfKey: existing.pdfKey,
             transcriptKey: existing.transcriptKey,
             summary: existing.summary,
@@ -516,7 +522,7 @@ final class PlayerSession {
                 author: item.author, podcastId: item.podcastId, durationSeconds: item.durationSeconds,
                 sampleRateHz: item.sampleRateHz, integratedLufs: item.integratedLufs, chapters: item.chapters,
                 skipSegments: item.skipSegments, mediaKey: item.mediaKey, remoteAudioURL: item.remoteAudioURL,
-                coverKey: item.coverKey, artworkURL: item.artworkURL, pdfKey: item.pdfKey,
+                coverKey: item.coverKey, artworkURL: item.artworkURL, fallbackArtworkURL: item.fallbackArtworkURL, pdfKey: item.pdfKey,
                 transcriptKey: item.transcriptKey,
                 summary: item.summary, audioSizeBytes: item.audioSizeBytes, initialPositionSeconds: startAt,
                 effectiveConfig: item.effectiveConfig, allowsCellular: item.allowsCellular
@@ -542,7 +548,9 @@ final class PlayerSession {
                 book: item.mediaKind == .audiobook && (item.chapters.isEmpty || item.summary.isEmpty)
                     ? try Audiobook.fetchOne(db, key: item.id) : nil,
                 episode: item.mediaKind == .episode && item.summary.isEmpty
-                    ? try Episode.fetchOne(db, key: item.id) : nil
+                    ? try Episode.fetchOne(db, key: item.id) : nil,
+                podcast: item.mediaKind == .episode && item.fallbackArtworkURL == nil
+                    ? item.podcastId.flatMap { try? Podcast.fetchOne(db, key: $0) } : nil
             )
         }
         guard generation == loadGeneration else { return }
@@ -581,16 +589,30 @@ final class PlayerSession {
         }
         let resolvedTranscriptKey = item.transcriptKey
             ?? (stored?.mirror?.hasTranscript == true ? HostDownloadDecision.mirrorTranscriptKey(episodeId: item.id) : nil)
+        let resolvedArtwork: (primary: URL?, fallback: URL?) = if item.mediaKind == .episode {
+            ArtworkKeys.episodeArtworkURLs(
+                episodeArtworkUrl: item.artworkURL?.absoluteString,
+                podcastArtworkUrl: item.fallbackArtworkURL?.absoluteString ?? stored?.podcast?.artworkUrl
+            )
+        } else {
+            (item.artworkURL, item.fallbackArtworkURL)
+        }
         let hydrated = PlayableItem(
             id: item.id, mediaKind: item.mediaKind, title: item.title, subtitle: item.subtitle,
             author: item.author, podcastId: item.podcastId, durationSeconds: resolvedDuration,
             sampleRateHz: item.sampleRateHz, integratedLufs: resolvedLufs, chapters: resolvedChapters,
             skipSegments: resolvedSkips, mediaKey: item.mediaKey, remoteAudioURL: item.remoteAudioURL,
-            coverKey: item.coverKey, artworkURL: item.artworkURL, pdfKey: item.pdfKey,
+            coverKey: item.coverKey, artworkURL: resolvedArtwork.primary, fallbackArtworkURL: resolvedArtwork.fallback,
+            pdfKey: item.pdfKey,
             transcriptKey: resolvedTranscriptKey,
             summary: resolvedSummary, audioSizeBytes: item.audioSizeBytes, initialPositionSeconds: startPosition,
             effectiveConfig: item.effectiveConfig, allowsCellular: item.allowsCellular
         )
+
+        let diskArtworkKeys = hydrated.artworkKeys
+        let diskArtworkTask = Task.detached(priority: .userInitiated) {
+            Self.loadCachedArtwork(for: diskArtworkKeys)
+        }
 
         do {
             try await engine.load(
@@ -601,7 +623,17 @@ final class PlayerSession {
                 config: hydrated.effectiveConfig,
                 skipSegments: resolvedSkips
             )
+            guard generation == loadGeneration else {
+                diskArtworkTask.cancel()
+                return
+            }
+            let cachedArtwork = await diskArtworkTask.value
             guard generation == loadGeneration else { return }
+            if let cachedArtwork {
+                artworkImageCache = (hydrated.id, cachedArtwork.key, cachedArtwork.image)
+            } else if artworkImageCache?.id != hydrated.id {
+                artworkImageCache = nil
+            }
             // Reset only now: `engine.load` halts the outgoing item, and that stop flushes its savings again.
             lastSyncedSmartSpeedSaved = 0
             currentItem = hydrated
@@ -615,9 +647,10 @@ final class PlayerSession {
                 }
                 engine.play()
             }
-            loadNowPlayingArtwork(for: hydrated)
             updateNowPlayingInfo()
+            loadNowPlayingArtwork(for: hydrated)
         } catch {
+            diskArtworkTask.cancel()
             guard generation == loadGeneration else { return }
             Self.log.error("Failed to load audio \(item.id): \(String(describing: error))")
             snapshot.errorMessage = error.localizedDescription
@@ -894,7 +927,7 @@ final class PlayerSession {
                 author: current.author, podcastId: current.podcastId, durationSeconds: current.durationSeconds,
                 sampleRateHz: current.sampleRateHz, integratedLufs: current.integratedLufs, chapters: current.chapters,
                 skipSegments: resolved, mediaKey: current.mediaKey, remoteAudioURL: current.remoteAudioURL,
-                coverKey: current.coverKey, artworkURL: current.artworkURL, pdfKey: current.pdfKey,
+                coverKey: current.coverKey, artworkURL: current.artworkURL, fallbackArtworkURL: current.fallbackArtworkURL, pdfKey: current.pdfKey,
                 transcriptKey: current.transcriptKey, summary: current.summary, audioSizeBytes: current.audioSizeBytes,
                 initialPositionSeconds: snapshot.currentTimeSeconds, effectiveConfig: current.effectiveConfig,
                 allowsCellular: current.allowsCellular
@@ -959,18 +992,61 @@ final class PlayerSession {
     }
 
     private func loadNowPlayingArtwork(for item: PlayableItem) {
-        if artworkImageCache?.id == item.id { return }
-        Task {
-            if let coverKey = item.coverKey, let url = await downloads.fetchCoverIfNeeded(key: coverKey),
-               let image = UIImage(contentsOfFile: url.path) {
-                artworkImageCache = (item.id, image)
-                updateNowPlayingInfo()
-            } else if let artURL = item.artworkURL, let (data, _) = try? await URLSession.shared.data(from: artURL),
-                      let image = UIImage(data: data) {
-                artworkImageCache = (item.id, image)
-                updateNowPlayingInfo()
+        let keys = item.artworkKeys
+        guard let primaryKey = keys.first else {
+            artworkTask?.cancel()
+            artworkTask = nil
+            if artworkImageCache?.id == item.id { artworkImageCache = nil }
+            return
+        }
+        if let cached = artworkImageCache, cached.id == item.id, cached.key == primaryKey {
+            return
+        }
+        artworkTask?.cancel()
+        let existingKey = artworkImageCache?.id == item.id ? artworkImageCache?.key : nil
+        artworkTask = Task { [weak self] in
+            var activeKey = existingKey
+            if activeKey != primaryKey {
+                let diskHit = await Task.detached(priority: .userInitiated) {
+                    Self.loadCachedArtwork(for: keys)
+                }.value
+                guard let self, !Task.isCancelled, self.currentItem?.id == item.id else { return }
+                if let diskHit, diskHit.key != activeKey {
+                    self.artworkImageCache = (item.id, diskHit.key, diskHit.image)
+                    self.updateNowPlayingInfo()
+                    activeKey = diskHit.key
+                }
+            }
+
+            guard let self, !Task.isCancelled, self.currentItem?.id == item.id else { return }
+            let resolution = ArtworkKeys.resolve(keys: keys, isOnline: self.downloads.isOnline) { key in
+                key == activeKey
+            }
+            for key in resolution.networkKeys {
+                guard !Task.isCancelled, self.currentItem?.id == item.id else { return }
+                guard let url = await self.downloads.fetchCoverIfNeeded(key: key) else { continue }
+                let image = await Task.detached(priority: .userInitiated) {
+                    UIImage(contentsOfFile: url.path)
+                }.value
+                guard !Task.isCancelled, self.currentItem?.id == item.id else { return }
+                if let image {
+                    self.artworkImageCache = (item.id, key, image)
+                    self.updateNowPlayingInfo()
+                    return
+                }
             }
         }
+    }
+
+    nonisolated private static func loadCachedArtwork(for keys: [String]) -> (key: String, image: UIImage)? {
+        for key in keys {
+            guard !Task.isCancelled else { return nil }
+            if let url = DownloadCenter.cachedCoverURLNonisolated(for: key),
+               let image = UIImage(contentsOfFile: url.path) {
+                return (key, image)
+            }
+        }
+        return nil
     }
 
     private func updateNowPlayingInfo() {

@@ -2,9 +2,11 @@ import SwiftUI
 import UIKit
 
 /// Downsampled cover art for books (`coverKey` in R2) and podcasts (`artworkUrl`), served from
-/// `DownloadCenter`'s disk cache with a synchronous in-memory hit path so scrolling never stalls main.
+/// `DownloadCenter`'s disk cache with a synchronous in-memory hit path and ordered fallback keys
+/// (e.g. episode artwork -> podcast show artwork) so scrolling never stalls main and offline playback
+/// never falls back to a blank placeholder when show artwork is cached.
 struct CoverArtworkView: View {
-    let key: String?
+    let keys: [String]
     let downloadCenter: DownloadCenter
     var cornerRadius: CGFloat = Theme.smallCornerRadius
     var placeholderSymbol: String = "book.closed.fill"
@@ -12,19 +14,73 @@ struct CoverArtworkView: View {
     var targetPixels: Int = 240
 
     @State private var loadedKey: String?
+    @State private var loadedPixels = 0
     @State private var loadedImage: UIImage?
 
-    private var cacheKey: String? {
-        guard let key, !key.isEmpty else { return nil }
-        return "\(key)#\(targetPixels)"
+    init(
+        keys: [String],
+        downloadCenter: DownloadCenter,
+        cornerRadius: CGFloat = Theme.smallCornerRadius,
+        placeholderSymbol: String = "book.closed.fill",
+        tint: Color = Theme.audiobookAccent,
+        targetPixels: Int = 240
+    ) {
+        self.keys = ArtworkKeys.ordered(keys)
+        self.downloadCenter = downloadCenter
+        self.cornerRadius = cornerRadius
+        self.placeholderSymbol = placeholderSymbol
+        self.tint = tint
+        self.targetPixels = targetPixels
+    }
+
+    init(
+        key: String?,
+        fallbackKey: String? = nil,
+        downloadCenter: DownloadCenter,
+        cornerRadius: CGFloat = Theme.smallCornerRadius,
+        placeholderSymbol: String = "book.closed.fill",
+        tint: Color = Theme.audiobookAccent,
+        targetPixels: Int = 240
+    ) {
+        self.init(
+            keys: ArtworkKeys.ordered([key, fallbackKey]),
+            downloadCenter: downloadCenter,
+            cornerRadius: cornerRadius,
+            placeholderSymbol: placeholderSymbol,
+            tint: tint,
+            targetPixels: targetPixels
+        )
+    }
+
+    private struct LoadIdentity: Hashable {
+        let keys: [String]
+        let targetPixels: Int
+        let isOnline: Bool
+    }
+
+    private func memoryCacheKey(for key: String) -> String {
+        "\(key)#\(targetPixels)"
+    }
+
+    private var resolvedImage: UIImage? {
+        guard !keys.isEmpty else { return nil }
+        if let loadedKey, keys.contains(loadedKey), loadedPixels == targetPixels, let loadedImage {
+            if let primary = keys.first, loadedKey != primary,
+               let primaryImage = CoverMemoryCache.shared.image(for: memoryCacheKey(for: primary)) {
+                return primaryImage
+            }
+            return loadedImage
+        }
+        for key in keys {
+            if let cached = CoverMemoryCache.shared.image(for: memoryCacheKey(for: key)) {
+                return cached
+            }
+        }
+        return nil
     }
 
     var body: some View {
-        let resolved: UIImage? = if let cacheKey {
-            loadedKey == cacheKey ? loadedImage : CoverMemoryCache.shared.image(for: cacheKey)
-        } else {
-            nil
-        }
+        let resolved = resolvedImage
 
         Color.clear
             .aspectRatio(1, contentMode: .fit)
@@ -42,7 +98,9 @@ struct CoverArtworkView: View {
                 RoundedRectangle(cornerRadius: cornerRadius)
                     .strokeBorder(Theme.separator, lineWidth: 0.5)
             }
-            .task(id: cacheKey) { await loadIfNeeded() }
+            .task(id: LoadIdentity(keys: keys, targetPixels: targetPixels, isOnline: downloadCenter.isOnline)) {
+                await loadIfNeeded()
+            }
             .accessibilityHidden(true)
     }
 
@@ -56,41 +114,67 @@ struct CoverArtworkView: View {
     }
 
     private func loadIfNeeded() async {
-        guard let key, !key.isEmpty, let cacheKey else {
+        guard let primaryKey = keys.first else {
             loadedKey = nil
+            loadedPixels = 0
             loadedImage = nil
             return
         }
-        if let cached = CoverMemoryCache.shared.image(for: cacheKey) {
-            if loadedKey != cacheKey || loadedImage !== cached {
-                loadedKey = cacheKey
-                loadedImage = cached
+
+        if let cachedPrimary = CoverMemoryCache.shared.image(for: memoryCacheKey(for: primaryKey)) {
+            if loadedKey != primaryKey || loadedPixels != targetPixels || loadedImage !== cachedPrimary {
+                loadedKey = primaryKey
+                loadedPixels = targetPixels
+                loadedImage = cachedPrimary
             }
             return
         }
 
-        // Check disk cache and decode off the main thread so fast scrolling never performs filesystem I/O on main.
+        // Check disk cache and decode off the main thread in priority order (e.g. episode art, then podcast art).
+        let candidateKeys = keys
         let maxPixels = targetPixels
-        if let decoded = await Task.detached(priority: .userInitiated, operation: { () -> UIImage? in
-            guard let url = DownloadCenter.cachedCoverURLNonisolated(for: key) else { return nil }
-            return Self.decodeThumbnail(at: url, maxPixels: maxPixels)
-        }).value {
+        let diskHit: (key: String, image: UIImage)? = await Task.detached(priority: .userInitiated) {
+            for key in candidateKeys {
+                guard !Task.isCancelled else { return nil }
+                guard let url = DownloadCenter.cachedCoverURLNonisolated(for: key),
+                      let decoded = Self.decodeThumbnail(at: url, maxPixels: maxPixels) else { continue }
+                return (key, decoded)
+            }
+            return nil
+        }.value
+
+        guard !Task.isCancelled else { return }
+
+        if let diskHit {
+            CoverMemoryCache.shared.insert(diskHit.image, for: memoryCacheKey(for: diskHit.key))
+            loadedKey = diskHit.key
+            loadedPixels = targetPixels
+            loadedImage = diskHit.image
+        }
+
+        let resolution = ArtworkKeys.resolve(keys: candidateKeys, isOnline: downloadCenter.isOnline) { key in
+            key == diskHit?.key
+        }
+
+        for key in resolution.networkKeys {
             guard !Task.isCancelled else { return }
-            CoverMemoryCache.shared.insert(decoded, for: cacheKey)
-            loadedKey = cacheKey
+            guard let url = await downloadCenter.fetchCoverIfNeeded(key: key), !Task.isCancelled else { continue }
+            let decoded = await Task.detached(priority: .userInitiated) {
+                Self.decodeThumbnail(at: url, maxPixels: maxPixels)
+            }.value
+            guard let decoded, !Task.isCancelled else { continue }
+            CoverMemoryCache.shared.insert(decoded, for: memoryCacheKey(for: key))
+            loadedKey = key
+            loadedPixels = targetPixels
             loadedImage = decoded
             return
         }
 
-        guard !Task.isCancelled else { return }
-        guard let url = await downloadCenter.fetchCoverIfNeeded(key: key), !Task.isCancelled else { return }
-        let decoded = await Task.detached(priority: .userInitiated) {
-            Self.decodeThumbnail(at: url, maxPixels: maxPixels)
-        }.value
-        guard let decoded, !Task.isCancelled else { return }
-        CoverMemoryCache.shared.insert(decoded, for: cacheKey)
-        loadedKey = cacheKey
-        loadedImage = decoded
+        if diskHit == nil, let current = loadedKey, !candidateKeys.contains(current) {
+            loadedKey = nil
+            loadedPixels = 0
+            loadedImage = nil
+        }
     }
 
     nonisolated private static func decodeThumbnail(at url: URL, maxPixels: Int) -> UIImage? {
@@ -110,13 +194,46 @@ struct CoverArtworkView: View {
 
 extension CoverArtworkView {
     init(audiobook: Audiobook, downloadCenter: DownloadCenter, cornerRadius: CGFloat = Theme.smallCornerRadius, targetPixels: Int = 240) {
-        self.init(key: audiobook.coverKey, downloadCenter: downloadCenter, cornerRadius: cornerRadius, targetPixels: targetPixels)
+        self.init(
+            keys: ArtworkKeys.forAudiobook(coverKey: audiobook.coverKey),
+            downloadCenter: downloadCenter,
+            cornerRadius: cornerRadius,
+            targetPixels: targetPixels
+        )
     }
 
-    init(podcastArtworkUrl: String?, downloadCenter: DownloadCenter, cornerRadius: CGFloat = Theme.smallCornerRadius, targetPixels: Int = 240) {
+    init(
+        podcastArtworkUrl: String?,
+        fallbackArtworkUrl: String? = nil,
+        downloadCenter: DownloadCenter,
+        cornerRadius: CGFloat = Theme.smallCornerRadius,
+        targetPixels: Int = 240
+    ) {
         self.init(
-            key: podcastArtworkUrl, downloadCenter: downloadCenter, cornerRadius: cornerRadius,
-            placeholderSymbol: "dot.radiowaves.left.and.right", tint: Theme.podcastAccent, targetPixels: targetPixels
+            keys: ArtworkKeys.forEpisode(episodeArtworkUrl: podcastArtworkUrl, podcastArtworkUrl: fallbackArtworkUrl),
+            downloadCenter: downloadCenter,
+            cornerRadius: cornerRadius,
+            placeholderSymbol: "dot.radiowaves.left.and.right",
+            tint: Theme.podcastAccent,
+            targetPixels: targetPixels
+        )
+    }
+
+    init(
+        item: PlayableItem,
+        downloadCenter: DownloadCenter,
+        cornerRadius: CGFloat = Theme.smallCornerRadius,
+        placeholderSymbol: String? = nil,
+        targetPixels: Int = 240
+    ) {
+        let isBook = item.mediaKind == .audiobook
+        self.init(
+            keys: item.artworkKeys,
+            downloadCenter: downloadCenter,
+            cornerRadius: cornerRadius,
+            placeholderSymbol: placeholderSymbol ?? (isBook ? "book.closed.fill" : "dot.radiowaves.left.and.right"),
+            tint: isBook ? Theme.audiobookAccent : Theme.podcastAccent,
+            targetPixels: targetPixels
         )
     }
 }

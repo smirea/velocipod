@@ -80,11 +80,9 @@ struct EpisodeRow: View, Equatable {
         HStack(alignment: .top, spacing: 12) {
             Button(action: onPlay) {
                 CoverArtworkView(
-                    key: item.coverKey ?? item.artworkURL?.absoluteString,
+                    item: item,
                     downloadCenter: downloadCenter,
-                    cornerRadius: artworkCornerRadius,
-                    placeholderSymbol: item.mediaKind == .audiobook ? "book.closed.fill" : "dot.radiowaves.left.and.right",
-                    tint: item.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent
+                    cornerRadius: artworkCornerRadius
                 )
                 .frame(width: artworkSize, height: artworkSize)
             }

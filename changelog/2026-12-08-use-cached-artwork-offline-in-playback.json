@@ -1,0 +1,10 @@
+{
+	"title": "Use cached artwork offline in playback and fall back to podcast artwork",
+	"description": "Lock Screen, Watch, and in-app playback now read cached covers offline, prefetch art on download, and fall back to show art when episode art is missing or uncached.",
+	"tasks": [
+		{
+			"id": "2280bda2-6856-401e-aa4a-838b5191338d",
+			"title": "I’m not seeing the image in playback especially on no internet. The episode has an image in the app and even if it didn’t we should fallback to the podcast image"
+		}
+	]
+}

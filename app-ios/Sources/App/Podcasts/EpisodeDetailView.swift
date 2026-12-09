@@ -98,11 +98,9 @@ struct EpisodeDetailView: View {
     private func hero(_ entry: EpisodeEntry, item: PlayableItem) -> some View {
         VStack(spacing: 14) {
             CoverArtworkView(
-                key: item.artworkURL?.absoluteString,
+                item: item,
                 downloadCenter: downloadCenter,
                 cornerRadius: Theme.cornerRadius,
-                placeholderSymbol: "dot.radiowaves.left.and.right",
-                tint: Theme.podcastAccent,
                 targetPixels: 660
             )
             .frame(maxWidth: 220)
