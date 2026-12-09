@@ -44,6 +44,7 @@ final class SPSCRingBuffer: @unchecked Sendable {
     private let flushPosition = Atomic<Int64>(0)
     private let appliedFlushSequence = Atomic<Int>(0)
     private let appliedFlushToken = Atomic<Int>(0)
+    private let eofOutputIndex = Atomic<Int>(-1)
 
     init(capacityFrames: Int, tagCapacity: Int) {
         precondition(capacityFrames > 0 && capacityFrames & (capacityFrames - 1) == 0, "capacity must be a power of two")
@@ -100,9 +101,18 @@ final class SPSCRingBuffer: @unchecked Sendable {
         return true
     }
 
+    func markEndOfStream() {
+        eofOutputIndex.store(writeIndex.load(ordering: .relaxed), ordering: .releasing)
+    }
+
+    func clearEndOfStream() {
+        eofOutputIndex.store(-1, ordering: .releasing)
+    }
+
     /// Discards everything written so far once the consumer next reads, and reports `positionFrame` until new
     /// blocks arrive. `token` must increase with every request; it is echoed back via `handledFlushToken`.
     func requestFlush(token: Int, positionFrame: Int64) {
+        eofOutputIndex.store(-1, ordering: .releasing)
         let sequence = flushSequence.load(ordering: .relaxed)
         flushSequence.store(sequence + 1, ordering: .relaxed)
         atomicMemoryFence(ordering: .releasing)
@@ -115,9 +125,27 @@ final class SPSCRingBuffer: @unchecked Sendable {
 
     // MARK: Consumer (real-time)
 
-    /// Copies up to `frameCount` frames and returns how many were available. Never blocks.
-    func read(left destinationLeft: UnsafeMutablePointer<Float>, right destinationRight: UnsafeMutablePointer<Float>, frameCount: Int) -> Int {
+    /// Applies any pending producer flush immediately and reports whether a flush took effect,
+    /// letting downstream render-thread DSP (such as `WSOLATimeStretcher`) clear its state in lockstep.
+    @discardableResult
+    func consumePendingFlush() -> Bool {
         applyPendingFlush()
+    }
+
+    /// Copies up to `frameCount` frames and returns how many were available. Never blocks.
+    /// Pass `applyFlush: false` when the caller applies flushes explicitly via `consumePendingFlush()` so a
+    /// mid-render flush stops pulling pre-flush frames until the caller resets downstream DSP in lockstep.
+    func read(
+        left destinationLeft: UnsafeMutablePointer<Float>,
+        right destinationRight: UnsafeMutablePointer<Float>,
+        frameCount: Int,
+        applyFlush: Bool = true
+    ) -> Int {
+        if applyFlush {
+            _ = applyPendingFlush()
+        } else if flushSequence.load(ordering: .acquiring) != appliedFlushSequence.load(ordering: .relaxed) {
+            return 0
+        }
         let r = readIndex.load(ordering: .relaxed)
         let w = writeIndex.load(ordering: .acquiring)
         let n = max(0, min(frameCount, w - r))
@@ -140,26 +168,33 @@ final class SPSCRingBuffer: @unchecked Sendable {
     var consumedFrames: Int { readIndex.load(ordering: .acquiring) }
     var handledFlushToken: Int { appliedFlushToken.load(ordering: .acquiring) }
     var underrunFrameCount: Int { underruns.load(ordering: .relaxed) }
+    /// True once the producer has marked EOF and the consumer has pulled up to that output index.
+    var isAtEndOfStream: Bool {
+        let eof = eofOutputIndex.load(ordering: .acquiring)
+        return eof >= 0 && readIndex.load(ordering: .relaxed) >= eof
+    }
+
     /// Monotonic count of source frames removed by Smart Speed in blocks the consumer has fully played
     /// (flushed, unplayed blocks never count).
     var playedCompressedFrames: Int64 { compressedFrames.load(ordering: .relaxed) }
 
     // MARK: Private
 
-    private func applyPendingFlush() {
+    private func applyPendingFlush() -> Bool {
         let sequence = flushSequence.load(ordering: .acquiring)
-        guard sequence & 1 == 0, sequence != appliedFlushSequence.load(ordering: .relaxed) else { return }
+        guard sequence & 1 == 0, sequence != appliedFlushSequence.load(ordering: .relaxed) else { return false }
         let token = flushToken.load(ordering: .relaxed)
         let readTarget = flushReadTarget.load(ordering: .relaxed)
         let tagTarget = flushTagTarget.load(ordering: .relaxed)
         let positionTarget = flushPosition.load(ordering: .relaxed)
         atomicMemoryFence(ordering: .acquiring)
-        guard flushSequence.load(ordering: .relaxed) == sequence else { return }
+        guard flushSequence.load(ordering: .relaxed) == sequence else { return false }
         readIndex.store(readTarget, ordering: .releasing)
         tagReadIndex.store(tagTarget, ordering: .releasing)
         position.store(positionTarget, ordering: .relaxed)
         appliedFlushSequence.store(sequence, ordering: .relaxed)
         appliedFlushToken.store(token, ordering: .releasing)
+        return true
     }
 
     private func updatePosition(readIndex r: Int) {

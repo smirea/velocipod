@@ -28,7 +28,7 @@ pre-commit:
           - name: swift-test
             root: app-ios/
             glob: "*.swift"
-            run: unset $(git rev-parse --local-env-vars); swift test --quiet
+            run: unset $(git rev-parse --local-env-vars); p=/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing; if [ "$(xcode-select -p 2>/dev/null)" = "/Library/Developer/CommandLineTools" ] && [ -d "$p" ]; then swift test --quiet -Xswiftc -plugin-path -Xswiftc "$p"; else swift test --quiet; fi
 
 pre-push:
   commands:

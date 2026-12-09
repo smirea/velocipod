@@ -20,7 +20,7 @@ struct IntegratedLoudnessMeter: Sendable {
     private var counts: [Int]
     private var energies: [Double]
 
-    init(sampleRate: Double = 44_100) {
+    init(sampleRate: Double = TimelineMapper.standard.sampleRateHz) {
         self.sampleRate = sampleRate
         subBlockFrames = max(1, Int((sampleRate * 0.1).rounded()))
         preL = .bs1770PreFilter(sampleRate: sampleRate)

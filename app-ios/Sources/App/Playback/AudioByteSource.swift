@@ -1,7 +1,7 @@
 import AVFAudio
 import Foundation
 
-/// Decoded PCM provider for the playback producer: 44.1 kHz non-interleaved stereo Float32 on an `Int64`
+/// Decoded PCM provider for the playback producer: 48 kHz non-interleaved stereo Float32 on an `Int64`
 /// frame timeline. An instance is used by one thread at a time (the producer queue, or a scanner task).
 protocol AudioByteSource: AnyObject, Sendable {
     var sampleRate: Double { get }
@@ -31,7 +31,7 @@ struct AudioByteSourceError: LocalizedError {
 
 /// Local file decoder: bytes come from a `FileHandle` through `AudioFileOpenWithCallbacks`, and
 /// `ExtAudioFileWrapAudioFileID` converts any codec and sample rate (22.05 kHz MP3, 44.1/48 kHz AAC, mono or
-/// stereo) to the shared 44.1 kHz stereo client format.
+/// stereo) to the shared 48 kHz stereo client format using Mastering-quality SRC when resampling is needed.
 final class LocalFileByteSource: AudioByteSource, @unchecked Sendable {
     let url: URL
     let sampleRate: Double = TimelineMapper.standard.sampleRateHz
@@ -90,6 +90,19 @@ final class LocalFileByteSource: AudioByteSource, @unchecked Sendable {
                 ExtAudioFileSetProperty(wrapped, kExtAudioFileProperty_ClientDataFormat, UInt32(MemoryLayout<AudioStreamBasicDescription>.size), &clientFormat),
                 "Setting client format"
             )
+
+            var clientLayout = AudioChannelLayout()
+            clientLayout.mChannelLayoutTag = kAudioChannelLayoutTag_Stereo
+            _ = ExtAudioFileSetProperty(
+                wrapped,
+                kExtAudioFileProperty_ClientChannelLayout,
+                UInt32(MemoryLayout<AudioChannelLayout>.size),
+                &clientLayout
+            )
+
+            if fileFormat.mSampleRate != TimelineMapper.standard.sampleRateHz {
+                Self.configureMasteringSRC(on: wrapped)
+            }
 
             var fileFrames: Int64 = 0
             size = UInt32(MemoryLayout<Int64>.size)
@@ -165,6 +178,21 @@ final class LocalFileByteSource: AudioByteSource, @unchecked Sendable {
         if b[0] == 0x52, b[1] == 0x49, b[2] == 0x46, b[3] == 0x46 { return kAudioFileWAVEType } // "RIFF"
         if b[0] == 0x63, b[1] == 0x61, b[2] == 0x66, b[3] == 0x66 { return kAudioFileCAFType } // "caff"
         return 0
+    }
+
+    private static func configureMasteringSRC(on extFile: ExtAudioFileRef) {
+        var converter: AudioConverterRef?
+        var size = UInt32(MemoryLayout<AudioConverterRef?>.size)
+        guard ExtAudioFileGetProperty(extFile, kExtAudioFileProperty_AudioConverter, &size, &converter) == noErr,
+              let converter else { return }
+        var quality = kAudioConverterQuality_Max
+        _ = AudioConverterSetProperty(converter, kAudioConverterSampleRateConverterQuality, UInt32(MemoryLayout<UInt32>.size), &quality)
+        var complexity = kAudioConverterSampleRateConverterComplexity_Mastering
+        _ = AudioConverterSetProperty(converter, kAudioConverterSampleRateConverterComplexity, UInt32(MemoryLayout<UInt32>.size), &complexity)
+        var nullConfig: UnsafeRawPointer?
+        withUnsafePointer(to: &nullConfig) { ptr in
+            _ = ExtAudioFileSetProperty(extFile, kExtAudioFileProperty_ConverterConfig, UInt32(MemoryLayout<CFArray?>.size), ptr)
+        }
     }
 
     private static func check(_ status: OSStatus, _ operation: String) throws {

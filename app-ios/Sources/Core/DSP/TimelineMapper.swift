@@ -2,9 +2,9 @@ import Foundation
 
 /// Exact `Int64` frame ↔ seconds conversion for the playback timeline.
 /// Whole seconds and the sub-second remainder are converted separately so 60+ hour books (~1e10 frames at
-/// 44.1 kHz, far past `UInt32.max`) stay frame-accurate in both directions.
+/// 48 kHz, far past `UInt32.max`) stay frame-accurate in both directions.
 struct TimelineMapper: Hashable, Sendable {
-    static let standard = TimelineMapper(sampleRate: 44_100)
+    static let standard = TimelineMapper(sampleRate: 48_000)
 
     let sampleRate: Int64
 

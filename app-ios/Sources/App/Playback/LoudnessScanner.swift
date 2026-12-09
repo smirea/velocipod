@@ -1,7 +1,7 @@
 import AVFoundation
 
 struct LoudnessScanResult: Hashable, Sendable {
-    /// ITU-R BS.1770-4 gated integrated loudness of the decoded 44.1 kHz stereo stream; `nil` for silence.
+    /// ITU-R BS.1770-4 gated integrated loudness of the decoded 48 kHz stereo stream; `nil` for silence.
     let integratedLufs: Double?
     /// Duration counted from decoded frames, which is exact even for VBR MP3s with wrong headers.
     let durationSeconds: Double

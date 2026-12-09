@@ -1,0 +1,10 @@
+{
+	"title": "Match original podcast audio quality with WSOLA, 48 kHz audio, and cleaner DSP",
+	"description": "Replaces the phase-vocoder time-pitch unit with pitch-synchronous WSOLA, runs natively at 48 kHz with Mastering SRC, prevents Smart Speed from chopping quiet voices, and adds a 5 ms lookahead limiter to Voice Boost.",
+	"tasks": [
+		{
+			"id": "552e5a3f-610e-4f67-a46c-bc506cc5078d",
+			"title": "Audio sounds bad in podcasts vs original. I want same quality"
+		}
+	]
+}

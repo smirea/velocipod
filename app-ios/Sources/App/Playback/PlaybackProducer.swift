@@ -164,6 +164,7 @@ final class PlaybackProducer: @unchecked Sendable {
             item = nil
             segments = []
             reachedEOF = false
+            ring.clearEndOfStream()
             eofOutputIndex.store(-1, ordering: .releasing)
             pendingSkips.withLock { $0.removeAll() }
         }
@@ -212,7 +213,9 @@ final class PlaybackProducer: @unchecked Sendable {
     private func step() {
         stepScheduled = false
         guard let item, !reachedEOF, !failed else { return }
-        let headroom = chunkFrames + smartSpeed.analysisFrameCount + max(skipFadeFrames, adSkipFadeFrames)
+        let headroom = chunkFrames
+            + smartSpeed.analysisFrameCount * (smartSpeed.lookaheadFrameCount + 1)
+            + max(skipFadeFrames, adSkipFadeFrames)
         for _ in 0..<8 {
             guard ring.writableFrames >= headroom, ring.writableTags >= 32 else {
                 // Full: keep polling while the consumer drains it; when paused, idle until `setPlaying(true)`.
@@ -319,6 +322,7 @@ final class PlaybackProducer: @unchecked Sendable {
     private func finishStream() {
         smartSpeed.drain { output in emit(output) }
         reachedEOF = true
+        ring.markEndOfStream()
         eofOutputIndex.store(ring.writtenFrames, ordering: .releasing)
     }
 
