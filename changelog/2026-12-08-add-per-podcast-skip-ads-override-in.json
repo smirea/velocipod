@@ -1,0 +1,10 @@
+{
+	"title": "Add per-podcast Skip Ads override in Podcast Settings",
+	"description": "Override Home Server ad skipping per show under Skips (Default, On, or Off), respected by live playback, downloads, notices, and the Mac host.",
+	"tasks": [
+		{
+			"id": "9c15fa97-d7c1-4f42-8ead-61541159d221",
+			"title": "1 All-In with Chamath, Jason, Sacks & Friedberg Feedback: add ad skip toggle"
+		}
+	]
+}

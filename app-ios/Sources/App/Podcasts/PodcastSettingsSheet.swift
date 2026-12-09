@@ -48,6 +48,11 @@ struct PodcastSettingsSheet: View {
                 }
 
                 Section {
+                    Picker("Skip Ads", selection: $overrides.adSkipping) {
+                        Text("Default (\(settings.host.adSkippingEnabled ? "On" : "Off"))").tag(Bool?.none)
+                        Text("On").tag(Bool?.some(true))
+                        Text("Off").tag(Bool?.some(false))
+                    }
                     Picker("Skip Intro", selection: $overrides.introSkipSeconds) {
                         ForEach(Self.skipSteps, id: \.self) { Text(skipLabel($0)).tag($0) }
                     }
@@ -57,7 +62,7 @@ struct PodcastSettingsSheet: View {
                 } header: {
                     Text("Skips")
                 } footer: {
-                    Text("Skips the first and last seconds of every episode of this show.")
+                    Text("Skips detected ads via your Home Server, plus the first and last seconds of every episode.")
                 }
 
                 Section("Downloads") {

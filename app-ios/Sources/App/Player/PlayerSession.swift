@@ -53,6 +53,7 @@ final class PlayerSession {
     @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored private var restoreTask: Task<Void, Never>?
     @ObservationIgnored private var settingsObservation: AnyDatabaseCancellable?
+    @ObservationIgnored private var podcastSkipObservation: AnyDatabaseCancellable?
 
     init(
         store: LocalStore,
@@ -283,6 +284,8 @@ final class PlayerSession {
         artworkTask?.cancel()
         artworkTask = nil
         artworkImageCache = nil
+        podcastSkipObservation?.cancel()
+        podcastSkipObservation = nil
         engine.stop()
         currentItem = nil
         isPlaying = false
@@ -538,19 +541,31 @@ final class PlayerSession {
         let generation = loadGeneration
         flushProgressToSync(isFinished: false)
 
-        let stored = try? await store.read { db in
-            (
+        let stored = try? await store.read { db -> (
+            localPos: LocalPlaybackPosition?,
+            state: MediaState?,
+            localMedia: LocalMedia?,
+            mirror: EpisodeMirror?,
+            podcast: Podcast?,
+            settings: AppSettings,
+            book: Audiobook?,
+            episode: Episode?
+        ) in
+            let episode = item.mediaKind == .episode && (item.summary.isEmpty || (item.podcastId ?? "").isEmpty)
+                ? try Episode.fetchOne(db, key: item.id)
+                : nil
+            let podcastId = (item.podcastId?.isEmpty == false ? item.podcastId : nil) ?? episode?.podcastId
+            let podcast = try podcastId.flatMap { try Podcast.fetchOne(db, key: $0) }
+            return (
                 localPos: try LocalPlaybackPosition.fetchOne(db, key: item.id),
                 state: try MediaState.fetchOne(db, key: item.id),
                 localMedia: try LocalMedia.fetchOne(db, key: item.id),
                 mirror: item.mediaKind == .episode ? try EpisodeMirror.fetchOne(db, key: item.id) : nil,
+                podcast: podcast,
                 settings: (try? AppSettings.current.fetch(db)) ?? AppSettings(),
                 book: item.mediaKind == .audiobook && (item.chapters.isEmpty || item.summary.isEmpty)
                     ? try Audiobook.fetchOne(db, key: item.id) : nil,
-                episode: item.mediaKind == .episode && item.summary.isEmpty
-                    ? try Episode.fetchOne(db, key: item.id) : nil,
-                podcast: item.mediaKind == .episode && item.fallbackArtworkURL == nil
-                    ? item.podcastId.flatMap { try? Podcast.fetchOne(db, key: $0) } : nil
+                episode: episode
             )
         }
         guard generation == loadGeneration else { return }
@@ -578,12 +593,12 @@ final class PlayerSession {
         }
         let resolvedSkips: [SkipSegment]
         if item.mediaKind == .episode, let settings = stored?.settings {
-            let mirrorSkips = HostDownloadDecision.effectiveAdSkips(
+            resolvedSkips = HostDownloadDecision.effectiveAdSkips(
                 mirror: stored?.mirror,
                 local: localMedia,
-                settings: settings
+                settings: settings,
+                podcast: stored?.podcast
             )
-            resolvedSkips = mirrorSkips.isEmpty ? item.skipSegments : mirrorSkips
         } else {
             resolvedSkips = item.skipSegments
         }
@@ -637,6 +652,7 @@ final class PlayerSession {
             // Reset only now: `engine.load` halts the outgoing item, and that stop flushes its savings again.
             lastSyncedSmartSpeedSaved = 0
             currentItem = hydrated
+            observePodcastAdSkipping(podcastId: hydrated.mediaKind == .episode ? (hydrated.podcastId ?? stored?.podcast?.id) : nil)
             lastChapterIndexForSleep = activeChapterIndex
             lastNowPlayingChapterIndex = activeChapterIndex
             activeChapterTitle = activeChapter?.title
@@ -912,6 +928,24 @@ final class PlayerSession {
             )
     }
 
+    private func observePodcastAdSkipping(podcastId: String?) {
+        podcastSkipObservation?.cancel()
+        podcastSkipObservation = nil
+        guard let podcastId, !podcastId.isEmpty else { return }
+        podcastSkipObservation = ValueObservation.trackingConstantRegion { db in
+            try Podcast.fetchOne(db, key: podcastId)?.overrides.adSkipping
+        }
+        .removeDuplicates()
+        .start(
+            in: store.database.pool,
+            scheduling: .immediate,
+            onError: { Self.log.error("Podcast skip observation failed: \(String(describing: $0))") },
+            onChange: { [weak self] _ in
+                self?.refreshActiveSkipSegments()
+            }
+        )
+    }
+
     private func refreshActiveSkipSegments() {
         guard let existing = currentItem, existing.mediaKind == .episode else { return }
         Task {
@@ -919,7 +953,13 @@ final class PlayerSession {
                 let mirror = try EpisodeMirror.fetchOne(db, key: existing.id)
                 let local = try LocalMedia.fetchOne(db, key: existing.id)
                 let settings = try AppSettings.current.fetch(db)
-                return HostDownloadDecision.effectiveAdSkips(mirror: mirror, local: local, settings: settings)
+                let podcastId: String? = if let id = existing.podcastId, !id.isEmpty {
+                    id
+                } else {
+                    try Episode.fetchOne(db, key: existing.id)?.podcastId
+                }
+                let podcast = try podcastId.flatMap { try Podcast.fetchOne(db, key: $0) }
+                return HostDownloadDecision.effectiveAdSkips(mirror: mirror, local: local, settings: settings, podcast: podcast)
             }
             guard let resolved, let current = currentItem, current.id == existing.id, current.skipSegments != resolved else { return }
             currentItem = PlayableItem(

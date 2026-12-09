@@ -48,6 +48,7 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
 };
 
 export type PodcastOverrides = {
+  adSkipping?: boolean | null;
   autoDownload?: boolean | null;
   keepLimit?: number | null;
   autoDeletePlayed?: "immediately" | "after24Hours" | "manual" | null;

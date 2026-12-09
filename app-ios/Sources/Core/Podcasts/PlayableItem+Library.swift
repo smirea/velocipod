@@ -10,7 +10,7 @@ extension PlayableItem {
         mirror: EpisodeMirror? = nil,
         settings: AppSettings
     ) -> PlayableItem {
-        let adSkips = HostDownloadDecision.effectiveAdSkips(mirror: mirror, local: local, settings: settings)
+        let adSkips = HostDownloadDecision.effectiveAdSkips(mirror: mirror, local: local, settings: settings, podcast: podcast)
         let transcriptKey = mirror?.hasTranscript == true
             ? HostDownloadDecision.mirrorTranscriptKey(episodeId: episode.id)
             : nil

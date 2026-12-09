@@ -265,9 +265,17 @@ function estimateBytes(episode: SyncedEpisode): number {
   return FALLBACK_EPISODE_BYTES;
 }
 
+export function isAdSkippingEnabledForPodcast(
+  podcast: SyncedPodcast | undefined,
+  hostSettings: HostSettings,
+): boolean {
+  return podcast?.overrides?.adSkipping ?? hostSettings.adSkippingEnabled;
+}
+
 /**
  * Mirrors Velocipod's podcast retention & storage budget logic for the home Mac's external drive:
- * - Downloads the same episodes the iPhone wants (keep window for auto-download shows + queue + in-progress + manual/requested).
+ * - Downloads the same episodes the iPhone wants (keep window for auto-download shows + queue + in-progress + manual/requested)
+ *   for podcasts with ad skipping enabled (inheriting the global setting unless overridden per show).
  * - Keeps finished/archived episodes archived on the external drive until the configured drive cap or free-space floor is reached.
  * - When over cap, evicts oldest finished/archived episodes first, then unsubscribed, then oldest low-priority unplayed.
  */
@@ -308,23 +316,30 @@ export function planHostArchive(input: HostArchivePlanInput): HostArchivePlan {
     };
   };
 
+  const skipsAdsForEpisode = (ep: SyncedEpisode | undefined): boolean =>
+    Boolean(ep && isAdSkippingEnabledForPodcast(podcastsById.get(ep.podcastId), input.hostSettings));
+
   // Determine episodes the host wants archived.
   const wantedIds = new Set<string>();
   for (const id of input.requestedIds) {
     if (episodesById.has(id)) wantedIds.add(id);
   }
   for (const id of activeQueue) {
-    if (episodesById.has(id)) wantedIds.add(id);
+    if (skipsAdsForEpisode(episodesById.get(id))) wantedIds.add(id);
   }
   for (const [id, state] of input.states) {
-    if (state.mediaKind !== "episode" || !episodesById.has(id)) continue;
+    const ep = episodesById.get(id);
+    if (state.mediaKind !== "episode" || !skipsAdsForEpisode(ep)) continue;
     if (!isDone(state) && (isInProgress(state) || state.isManuallyAdded)) {
       wantedIds.add(id);
     }
   }
 
   for (const podcast of input.podcasts) {
-    const autoDownload = podcast.isSubscribed && (podcast.overrides.autoDownload ?? input.podcastSettings.autoDownloadNewEpisodes);
+    const autoDownload =
+      podcast.isSubscribed &&
+      isAdSkippingEnabledForPodcast(podcast, input.hostSettings) &&
+      (podcast.overrides.autoDownload ?? input.podcastSettings.autoDownloadNewEpisodes);
     if (!autoDownload) continue;
     const showEpisodes = [...(episodesByPodcast.get(podcast.id) ?? [])].sort((a, b) => {
       if (a.publishedAt !== b.publishedAt) return b.publishedAt.localeCompare(a.publishedAt);

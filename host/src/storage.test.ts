@@ -168,4 +168,54 @@ describe("planHostArchive", () => {
     expect(sync.toDeletePending).toEqual(["ep-stale-fresh"]);
     expect(sync.toEvictPending).toEqual(["ep-stale-evicted"]);
   });
+
+  test("skips archiving shows with ad skipping disabled and still archives shows overridden on when global ad skipping is off", () => {
+    const showInherit = podcast("show-inherit");
+    const showOff = podcast("show-off", { adSkipping: false });
+    const showOn = podcast("show-on", { adSkipping: true });
+
+    const epInherit = episode("ep-inherit", "show-inherit", "2026-12-04T00:00:00Z");
+    const epOffAuto = episode("ep-off-auto", "show-off", "2026-12-04T00:00:00Z");
+    const epOffQueued = episode("ep-off-queued", "show-off", "2026-12-03T00:00:00Z");
+    const epOffRequested = episode("ep-off-requested", "show-off", "2026-12-02T00:00:00Z");
+    const epOn = episode("ep-on", "show-on", "2026-12-04T00:00:00Z");
+
+    const planGlobalOn = planHostArchive({
+      podcasts: [showInherit, showOff, showOn],
+      episodes: [epInherit, epOffAuto, epOffQueued, epOffRequested, epOn],
+      states: new Map([
+        ["ep-off-auto", state("ep-off-auto", { positionSeconds: 120 })],
+      ]),
+      queueItemIds: ["ep-off-queued"],
+      mirrors: new Map(),
+      failedRetries: new Map(),
+      requestedIds: new Set(["ep-off-requested"]),
+      podcastSettings: DEFAULT_PODCAST_SETTINGS,
+      hostSettings: { ...DEFAULT_HOST_SETTINGS, adSkippingEnabled: true, freeSpaceFloorBytes: 0 },
+      archiveUsedBytes: 0,
+      driveFreeBytes: 2000 * MB,
+      now: NOW,
+    });
+
+    expect(new Set(planGlobalOn.toProcess)).toEqual(new Set(["ep-inherit", "ep-on", "ep-off-requested"]));
+
+    const planGlobalOff = planHostArchive({
+      podcasts: [showInherit, showOff, showOn],
+      episodes: [epInherit, epOffAuto, epOn],
+      states: new Map([
+        ["ep-inherit", state("ep-inherit", { isManuallyAdded: true })],
+      ]),
+      queueItemIds: ["ep-inherit"],
+      mirrors: new Map(),
+      failedRetries: new Map(),
+      requestedIds: new Set(),
+      podcastSettings: DEFAULT_PODCAST_SETTINGS,
+      hostSettings: { ...DEFAULT_HOST_SETTINGS, adSkippingEnabled: false, freeSpaceFloorBytes: 0 },
+      archiveUsedBytes: 0,
+      driveFreeBytes: 2000 * MB,
+      now: NOW,
+    });
+
+    expect(planGlobalOff.toProcess).toEqual(["ep-on"]);
+  });
 });

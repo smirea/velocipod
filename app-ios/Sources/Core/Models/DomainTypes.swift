@@ -149,6 +149,7 @@ struct PodcastOverrides: Codable, Hashable, Sendable {
     var speed: Double?
     var smartSpeed: SmartSpeedAnalyzer.Strength?
     var voiceBoost: Bool?
+    var adSkipping: Bool?
     var autoDownload: Bool?
     var keepLimit: EpisodeKeepLimit?
     var autoDeletePlayed: AutoDeletePolicy?
@@ -163,6 +164,7 @@ struct PodcastOverrides: Codable, Hashable, Sendable {
         speed: Double? = nil,
         smartSpeed: SmartSpeedAnalyzer.Strength? = nil,
         voiceBoost: Bool? = nil,
+        adSkipping: Bool? = nil,
         autoDownload: Bool? = nil,
         keepLimit: EpisodeKeepLimit? = nil,
         autoDeletePlayed: AutoDeletePolicy? = nil,
@@ -176,6 +178,7 @@ struct PodcastOverrides: Codable, Hashable, Sendable {
         self.speed = speed
         self.smartSpeed = smartSpeed
         self.voiceBoost = voiceBoost
+        self.adSkipping = adSkipping
         self.autoDownload = autoDownload
         self.keepLimit = keepLimit
         self.autoDeletePlayed = autoDeletePlayed

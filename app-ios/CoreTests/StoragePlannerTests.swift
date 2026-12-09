@@ -299,4 +299,61 @@ struct StoragePlannerTests {
         let plan = StoragePlanner.plan(input)
         #expect(plan.toDownload.isEmpty)
     }
+
+    @Test("Per-podcast ad skip overrides route disabled shows directly to RSS and enabled shows to the Mac mirror regardless of global default")
+    func perPodcastAdSkipRouting() {
+        let host = HostStatus(
+            endpointUrl: "https://mac.local:6165",
+            hostName: "mac",
+            driveName: "Archive",
+            driveMounted: true
+        )
+        let showInherit = Podcast(id: "inherit", feedUrl: "https://a", title: "Inherit", createdAt: epoch.addingTimeInterval(-86400))
+        let showOff = Podcast(id: "off", feedUrl: "https://b", title: "Off", overrides: PodcastOverrides(adSkipping: false), createdAt: epoch.addingTimeInterval(-86400))
+        let showOn = Podcast(id: "on", feedUrl: "https://c", title: "On", overrides: PodcastOverrides(adSkipping: true), createdAt: epoch.addingTimeInterval(-86400))
+        let epInherit = episode("ep-inherit", podcast: "inherit", bytes: 20 * MB, daysAgo: 0)
+        let epOff = episode("ep-off", podcast: "off", bytes: 20 * MB, daysAgo: 0)
+        let epOn = episode("ep-on", podcast: "on", bytes: 20 * MB, daysAgo: 0)
+        let mirrors = [
+            "ep-inherit": EpisodeMirror(id: "ep-inherit", status: .ready, audioSizeBytes: 20 * MB, audioHash: "h1"),
+            "ep-off": EpisodeMirror(id: "ep-off", status: .ready, audioSizeBytes: 20 * MB, audioHash: "h2"),
+            "ep-on": EpisodeMirror(id: "ep-on", status: .ready, audioSizeBytes: 20 * MB, audioHash: "h3"),
+        ]
+
+        var hostOn = HostSettings()
+        hostOn.adSkippingEnabled = true
+        let planGlobalOn = StoragePlanner.plan(StoragePlannerInput(
+            hostSettings: hostOn,
+            hostStatus: host,
+            hostReachable: true,
+            mirrors: mirrors,
+            podcasts: [showInherit, showOff, showOn],
+            episodes: [epInherit, epOff, epOn],
+            availableDiskBytes: 100 * GB,
+            onWiFi: true,
+            now: epoch
+        ))
+        let sourcesGlobalOn = Dictionary(uniqueKeysWithValues: planGlobalOn.toDownload.map { ($0.mediaId, $0.source) })
+        if case .mirror = sourcesGlobalOn["ep-inherit"] {} else { Issue.record("Expected mirror for ep-inherit") }
+        #expect(sourcesGlobalOn["ep-off"] == .url(epOff.audioUrl))
+        if case .mirror = sourcesGlobalOn["ep-on"] {} else { Issue.record("Expected mirror for ep-on") }
+
+        var hostOff = HostSettings()
+        hostOff.adSkippingEnabled = false
+        let planGlobalOff = StoragePlanner.plan(StoragePlannerInput(
+            hostSettings: hostOff,
+            hostStatus: host,
+            hostReachable: true,
+            mirrors: mirrors,
+            podcasts: [showInherit, showOff, showOn],
+            episodes: [epInherit, epOff, epOn],
+            availableDiskBytes: 100 * GB,
+            onWiFi: true,
+            now: epoch
+        ))
+        let sourcesGlobalOff = Dictionary(uniqueKeysWithValues: planGlobalOff.toDownload.map { ($0.mediaId, $0.source) })
+        #expect(sourcesGlobalOff["ep-inherit"] == .url(epInherit.audioUrl))
+        #expect(sourcesGlobalOff["ep-off"] == .url(epOff.audioUrl))
+        if case .mirror = sourcesGlobalOff["ep-on"] {} else { Issue.record("Expected mirror for ep-on when overridden on") }
+    }
 }

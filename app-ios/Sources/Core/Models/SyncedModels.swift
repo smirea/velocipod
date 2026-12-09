@@ -753,6 +753,10 @@ struct AppSettings: SyncedRecord {
         }
         return storage.allowCellularDownloads
     }
+
+    func skipsAds(for podcast: Podcast?) -> Bool {
+        podcast?.overrides.adSkipping ?? host.adSkippingEnabled
+    }
 }
 
 // MARK: - EpisodeMirror (Published by home Mac host)
