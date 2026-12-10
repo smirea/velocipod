@@ -6,7 +6,9 @@ import type {
 import * as Sentry from "@sentry/cloudflare";
 import {
   createQuotaGate,
+  handleQuotaControl,
   isQuotaExceededError,
+  QUOTA_RESET_PATH,
   QUOTA_TRIP_PATH,
   quotaTrippedResponse,
   SpaceObject,
@@ -110,7 +112,7 @@ class OwnerSpace extends SpaceObject<Env> {
 
   override async fetch(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url);
-    if (request.method === "POST" && pathname === QUOTA_TRIP_PATH) {
+    if (request.method === "POST" && (pathname === QUOTA_TRIP_PATH || pathname === QUOTA_RESET_PATH)) {
       return super.fetch(request);
     }
     try {
@@ -246,12 +248,12 @@ async function forwardToOwner(env: Env, request: Request): Promise<Response> {
 async function fetch(request: Request, env: Env): Promise<Response> {
   try {
     const config = configOf(env);
-    const { pathname } = new URL(request.url);
-    if (request.method === "POST" && pathname === QUOTA_TRIP_PATH) {
-      const res = await owner(env).fetch(request);
-      if (res.ok) quotaGate.trip(utcDay(Date.now()));
-      return res;
-    }
+    const control = await handleQuotaControl(request, {
+      secret: config.quotaTripSecret,
+      forward: (req) => owner(env).fetch(req),
+      gate: quotaGate,
+    });
+    if (control) return control;
     return await handle(request, {
       config,
       report: Sentry,

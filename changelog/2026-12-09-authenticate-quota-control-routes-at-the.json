@@ -1,0 +1,5 @@
+{
+	"title": "Authenticate quota control routes at the Worker edge",
+	"description": "Use sync-engine's handleQuotaControl so unauthenticated /internal/quota-trip and /internal/quota-reset requests never wake the Space Durable Object.",
+	"internal": true
+}
