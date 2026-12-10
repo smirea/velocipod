@@ -13,6 +13,9 @@ export type PcmWindowReader = (startSeconds: number, endSeconds: number) => Prom
 const FRAME_MS = 10;
 const MIN_AD_SECONDS = 5.0;
 const MERGE_GAP_SECONDS = 2.0;
+// Whatever follows an ad this close to the end is almost always more post-roll (a PSA, a network promo), and
+// the detector tends to miss the last one, so the break runs to the end of the file.
+const POST_ROLL_TAIL_SECONDS = 30.0;
 const SPEECH_TAIL_SECONDS = 0.12;
 const SPEECH_LEAD_IN_SECONDS = 0.12;
 const MIN_WORD_SPEECH_SECONDS = 0.12;
@@ -198,9 +201,7 @@ export async function refineSkipSegments(
     }
 
     let endSeconds: number;
-    if (endIdx >= sentences.length - 1 && durationSeconds - endSentence[1] <= 15.0) {
-      endSeconds = durationSeconds;
-    } else if (endIdx >= sentences.length - 1) {
+    if (endIdx >= sentences.length - 1) {
       endSeconds = Math.min(durationSeconds, endSentence[1]);
     } else {
       const nextSentence = sentences[endIdx + 1]!;
@@ -217,6 +218,7 @@ export async function refineSkipSegments(
     startSeconds = Math.max(0, Math.min(durationSeconds, Math.round(startSeconds * 100) / 100));
     endSeconds = Math.max(startSeconds, Math.min(durationSeconds, Math.round(endSeconds * 100) / 100));
     if (endSeconds - startSeconds < MIN_AD_SECONDS) continue;
+    if (durationSeconds - endSeconds <= POST_ROLL_TAIL_SECONDS) endSeconds = durationSeconds;
 
     refined.push({
       startSeconds,

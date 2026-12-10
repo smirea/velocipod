@@ -82,4 +82,22 @@ describe("acoustic boundary refinement", () => {
     expect(refined[0]!.startSeconds).toBeLessThan(10.5);
     expect(refined[0]!.endSeconds).toBeGreaterThan(35);
   });
+
+  test("an ad break ending within 30 seconds of the end of the file runs to the end", async () => {
+    const segments: Array<[number, number, string, 0 | 1]> = [
+      [0, 100, "Show content.", 1],
+      [100, 110, "Goodbye everyone.", 0],
+      [120, 140, "Welch's ad.", 1],
+      [140, 155, "Feeding America PSA.", 0],
+    ];
+    const words = segments.map(([s, e, text]) => ({ word: text, startTime: s, endTime: e }));
+    const [postRoll] = await refineSkipSegments(
+      [{ startIndex: 2, endIndex: 2, kind: "ad", label: "Welch's", confidence: 0.9 }],
+      segments,
+      words,
+      156,
+      async () => null,
+    );
+    expect(postRoll!.endSeconds).toBe(156);
+  });
 });
