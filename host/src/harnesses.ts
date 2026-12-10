@@ -545,9 +545,12 @@ export async function detectAdsWithHarness(opts: {
       runId: `${opts.episodeId}-c${i}`,
     });
     for (const span of spans) {
-      if (span.startIndex >= chunk.start && span.endIndex <= chunk.end && span.endIndex >= span.startIndex) {
-        all.push(span);
+      if (span.startIndex < chunk.start || span.startIndex > chunk.end || span.endIndex < span.startIndex) {
+        console.warn(`[host] Dropped ad span outside chunk ${chunk.start}-${chunk.end}: ${JSON.stringify(span)}`);
+        continue;
       }
+      // Models answering "through the last line" often overshoot the final index by one.
+      all.push({ ...span, endIndex: Math.min(span.endIndex, chunk.end) });
     }
   }
   return all;
