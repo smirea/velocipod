@@ -85,23 +85,20 @@ struct AudiobookDetailView: View {
     private func content(_ entry: AudiobookEntry) -> some View {
         let book = entry.book
         let isActive = activeMediaId == book.id
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                hero(entry)
-                actions(entry, isActive: isActive)
-                if !book.description.isEmpty { descriptionSection(book.description) }
-                details(book)
-                Picker("Section", selection: $pane) {
-                    ForEach(Pane.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                switch pane {
-                case .chapters: chapters(entry, isActive: isActive)
-                case .bookmarks: bookmarkList(entry)
-                }
+        return MediaSections { size in
+            hero(entry, size: size)
+            actions(entry, isActive: isActive)
+        } secondary: {
+            if !book.description.isEmpty { descriptionSection(book.description) }
+            details(book)
+            Picker("Section", selection: $pane) {
+                ForEach(Pane.allCases) { Text($0.rawValue).tag($0) }
             }
-            .padding(.horizontal, Theme.margin)
-            .padding(.bottom, 32)
+            .pickerStyle(.segmented)
+            switch pane {
+            case .chapters: chapters(entry, isActive: isActive)
+            case .bookmarks: bookmarkList(entry)
+            }
         }
         .detailTitle(book.title, subtitle: book.primaryAuthor)
         .toolbar {
@@ -126,41 +123,47 @@ struct AudiobookDetailView: View {
 
     // MARK: Hero
 
-    private func hero(_ entry: AudiobookEntry) -> some View {
+    private func hero(_ entry: AudiobookEntry, size: CGSize) -> some View {
         let book = entry.book
-        return VStack(spacing: 14) {
+        let horizontal = size.height < 450 && size.width >= 480
+        let layout = horizontal ? AnyLayout(HStackLayout(spacing: 18)) : AnyLayout(VStackLayout(spacing: 14))
+        let cover = horizontal ? 132 : min(260, max(100, size.height - 340))
+        return layout {
             CoverArtworkView(audiobook: book, downloadCenter: downloadCenter, cornerRadius: Theme.cornerRadius, targetPixels: 600)
-                .frame(maxWidth: 260)
+                .frame(maxWidth: cover)
+                .feedback("Artwork", data: entry.id)
                 .shadow(color: .black.opacity(0.25), radius: 18, y: 10)
                 .padding(.top, 8)
-            VStack(spacing: 4) {
-                Text(book.title)
-                    .font(.system(.title2, design: .rounded, weight: .bold))
-                    .multilineTextAlignment(.center)
-                if !book.subtitle.isEmpty {
-                    Text(book.subtitle)
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.textSecondary)
+            VStack(spacing: 14) {
+                VStack(spacing: 4) {
+                    Text(book.title)
+                        .font(.system(.title2, design: .rounded, weight: .bold))
                         .multilineTextAlignment(.center)
+                    if !book.subtitle.isEmpty {
+                        Text(book.subtitle)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.textSecondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    Text(book.authors.joined(separator: ", "))
+                        .font(AppFont.listTitle)
+                        .foregroundStyle(Theme.audiobookAccent)
+                        .padding(.top, 2)
+                    if !book.narrators.isEmpty {
+                        Text("Narrated by \(book.narrators.joined(separator: ", "))")
+                            .font(AppFont.rowDetail)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
                 }
-                Text(book.authors.joined(separator: ", "))
-                    .font(AppFont.listTitle)
-                    .foregroundStyle(Theme.audiobookAccent)
-                    .padding(.top, 2)
-                if !book.narrators.isEmpty {
-                    Text("Narrated by \(book.narrators.joined(separator: ", "))")
+                .frame(maxWidth: .infinity)
+                .accessibilityElement(children: .combine)
+                HStack(spacing: 10) {
+                    if let series = book.primarySeries { SeriesBadge(series: series) }
+                    Label(Formatters.duration(book.durationSeconds), systemImage: "clock")
                         .font(AppFont.rowDetail)
                         .foregroundStyle(Theme.textSecondary)
+                    RatingStars(rating: entry.state?.rating) { AudiobookActions.setRating($0, id: book.id, store: store) }
                 }
-            }
-            .frame(maxWidth: .infinity)
-            .accessibilityElement(children: .combine)
-            HStack(spacing: 10) {
-                if let series = book.primarySeries { SeriesBadge(series: series) }
-                Label(Formatters.duration(book.durationSeconds), systemImage: "clock")
-                    .font(AppFont.rowDetail)
-                    .foregroundStyle(Theme.textSecondary)
-                RatingStars(rating: entry.state?.rating) { AudiobookActions.setRating($0, id: book.id, store: store) }
             }
         }
         .frame(maxWidth: .infinity)

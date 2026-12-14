@@ -116,157 +116,179 @@ struct NowPlayingSheet: View {
     // MARK: - Player Pane
 
     private func playerPane(item: PlayableItem) -> some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            let wide = size.width >= 560 && size.width > size.height
+            let tight = size.height < 560
+            let spacing: CGFloat = tight ? 12 : 22
+            let layout = wide ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: spacing))
+            let cover = wide
+                ? min(320, size.width * 0.41, max(100, size.height - 32))
+                : min(310, max(100, size.height - (tight ? 300 : 350)))
+
+            ScrollView {
+                layout {
+                    CoverArtworkView(item: item, downloadCenter: downloadCenter, cornerRadius: 20, targetPixels: 900)
+                        .frame(maxWidth: cover)
+                        .shadow(color: .black.opacity(0.2), radius: 18, y: 10)
+                        .feedback("Artwork", data: item.title)
+                    playerControls(item: item, spacing: spacing)
+                        .frame(maxWidth: 480)
+                }
+                .padding(.horizontal, wide ? Theme.margin : 0)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .feedback("PlayerPane", data: item.title)
+    }
+
+    private func playerControls(item: PlayableItem, spacing: CGFloat) -> some View {
         let position = isScrubbing ? scrubPosition : session.snapshot.currentTimeSeconds
         let duration = max(1, session.snapshot.durationSeconds > 0 ? session.snapshot.durationSeconds : item.durationSeconds)
         let rate = item.effectiveConfig.speed
 
-        return ScrollView {
-            VStack(spacing: 22) {
-                CoverArtworkView(
-                    item: item,
-                    downloadCenter: downloadCenter,
-                    cornerRadius: 20,
-                    placeholderSymbol: item.mediaKind == .audiobook ? "book.closed.fill" : "waveform",
-                    targetPixels: 600
-                )
-                .frame(maxWidth: 270)
-                .shadow(color: .black.opacity(0.2), radius: 18, y: 10)
-                .feedback("Artwork", data: item.title)
-
-                VStack(spacing: 4) {
-                    Text(item.title)
-                        .font(.title3.weight(.bold))
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                    Text(session.activeChapterTitle ?? item.subtitle)
-                        .font(AppFont.rowTitle)
-                        .foregroundStyle(Theme.textSecondary)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, Theme.margin)
-
-                let adSegments = item.skipSegments.filter { $0.enabled && ($0.kind == .ad || $0.kind == .sponsor) }
-                let adTotalSeconds = adSegments.reduce(0.0) { $0 + max(0, $1.endSeconds - $1.startSeconds) }
-
-                VStack(spacing: 6) {
-                    PlaybackScrubber(
-                        position: position,
-                        duration: duration,
-                        adSegments: adSegments,
-                        isScrubbing: $isScrubbing,
-                        scrubPosition: $scrubPosition
-                    ) { target in
-                        session.seek(to: target, recordUndo: true)
-                    }
-
-                    HStack {
-                        Text(Formatters.clock(position))
-                            .font(AppFont.time)
-                            .foregroundStyle(Theme.textSecondary)
-                        Spacer()
-                        if let chapter = session.activeChapter, item.mediaKind == .audiobook {
-                            Text("\(Formatters.remaining(max(0, chapter.endSeconds - position), rate: rate)) in ch.")
-                                .font(AppFont.rowDetail)
-                                .foregroundStyle(Theme.textTertiary)
-                            Spacer()
-                        } else if !adSegments.isEmpty {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(Theme.adSkip)
-                                    .frame(width: 6, height: 6)
-                                    .accessibilityHidden(true)
-                                Text("\(adSegments.count) \(adSegments.count == 1 ? "ad" : "ads") · \(Formatters.timeSaved(adTotalSeconds))")
-                                    .font(AppFont.rowDetail)
-                                    .foregroundStyle(Theme.textSecondary)
-                            }
-                            .accessibilityElement(children: .combine)
-                            .accessibilityLabel("\(adSegments.count) \(adSegments.count == 1 ? "ad" : "ads") skipped, \(Formatters.timeSaved(adTotalSeconds))")
-                            Spacer()
-                        }
-                        Text("-\(Formatters.clock(max(0, (duration - position) / max(0.5, rate))))")
-                            .font(AppFont.time)
-                            .foregroundStyle(Theme.textSecondary)
-                    }
-                }
-                .padding(.horizontal, Theme.margin)
-
-                GlassEffectContainer(spacing: 24) {
-                    HStack(spacing: 28) {
-                        Button { session.skipBackward() } label: {
-                            Image(systemName: "gobackward.\(settings.playback.skipBackSeconds)")
-                                .font(.system(size: 26, weight: .semibold))
-                                .frame(width: 56, height: 56)
-                        }
-                        .buttonStyle(.glass)
-                        .buttonBorderShape(.circle)
-                        .accessibilityLabel("Skip back \(settings.playback.skipBackSeconds) seconds")
-
-                        Button { session.togglePlayPause() } label: {
-                            Image(systemName: session.snapshot.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 30, weight: .bold))
-                                .frame(width: 74, height: 74)
-                        }
-                        .prominentButton()
-                        .buttonBorderShape(.circle)
-                        .accessibilityLabel(session.snapshot.isPlaying ? "Pause" : "Play")
-
-                        Button { session.skipForward() } label: {
-                            Image(systemName: "goforward.\(settings.playback.skipForwardSeconds)")
-                                .font(.system(size: 26, weight: .semibold))
-                                .frame(width: 56, height: 56)
-                        }
-                        .buttonStyle(.glass)
-                        .buttonBorderShape(.circle)
-                        .accessibilityLabel("Skip forward \(settings.playback.skipForwardSeconds) seconds")
-                    }
-                }
-
-                GlassEffectContainer(spacing: 10) {
-                    HStack(spacing: 10) {
-                        Button {
-                            selectedPane = .effects
-                        } label: {
-                            Text(Formatters.speed(item.effectiveConfig.speed))
-                        }
-                        .chipButton()
-                        .accessibilityLabel("Playback speed \(Formatters.speed(item.effectiveConfig.speed))")
-
-                        if item.effectiveConfig.smartSpeed != .off {
-                            Button { selectedPane = .effects } label: {
-                                Label("Smart", systemImage: "bolt.fill")
-                            }
-                            .chipButton()
-                            .tint(Theme.smartSpeed)
-                        }
-
-                        if item.effectiveConfig.voiceBoost {
-                            Button { selectedPane = .effects } label: {
-                                Label("Boost", systemImage: "waveform.path.ecg")
-                            }
-                            .chipButton()
-                            .tint(Theme.voiceBoost)
-                        }
-
-                        Button {
-                            showSleepSheet = true
-                        } label: {
-                            if let rem = session.sleepTimerRemainingSeconds {
-                                Label(Formatters.clock(rem), systemImage: "moon.zzz.fill")
-                            } else if session.sleepTimer != .off {
-                                Label("Sleep", systemImage: "moon.zzz.fill")
-                            } else {
-                                Image(systemName: "moon.zzz")
-                            }
-                        }
-                        .chipButton()
-                        .accessibilityLabel("Sleep timer")
-                    }
-                }
-                .padding(.bottom, 24)
+        return VStack(spacing: spacing) {
+            VStack(spacing: 4) {
+                Text(item.title)
+                    .font(.title3.weight(.bold))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                Text(session.activeChapterTitle ?? item.subtitle)
+                    .font(AppFont.rowTitle)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
             }
-            .padding(.top, 8)
+            .padding(.horizontal, Theme.margin)
+
+            let adSegments = item.skipSegments.filter { $0.enabled && ($0.kind == .ad || $0.kind == .sponsor) }
+            let adTotalSeconds = adSegments.reduce(0.0) { $0 + max(0, $1.endSeconds - $1.startSeconds) }
+
+            VStack(spacing: 6) {
+                PlaybackScrubber(
+                    position: position,
+                    duration: duration,
+                    adSegments: adSegments,
+                    isScrubbing: $isScrubbing,
+                    scrubPosition: $scrubPosition
+                ) { target in
+                    session.seek(to: target, recordUndo: true)
+                }
+
+                HStack {
+                    Text(Formatters.clock(position))
+                        .font(AppFont.time)
+                        .foregroundStyle(Theme.textSecondary)
+                    Spacer()
+                    if let chapter = session.activeChapter, item.mediaKind == .audiobook {
+                        Text("\(Formatters.remaining(max(0, chapter.endSeconds - position), rate: rate)) in ch.")
+                            .font(AppFont.rowDetail)
+                            .foregroundStyle(Theme.textTertiary)
+                        Spacer()
+                    } else if !adSegments.isEmpty {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(Theme.adSkip)
+                                .frame(width: 6, height: 6)
+                                .accessibilityHidden(true)
+                            Text("\(adSegments.count) \(adSegments.count == 1 ? "ad" : "ads") · \(Formatters.timeSaved(adTotalSeconds))")
+                                .font(AppFont.rowDetail)
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("\(adSegments.count) \(adSegments.count == 1 ? "ad" : "ads") skipped, \(Formatters.timeSaved(adTotalSeconds))")
+                        Spacer()
+                    }
+                    Text("-\(Formatters.clock(max(0, (duration - position) / max(0.5, rate))))")
+                        .font(AppFont.time)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            }
+            .padding(.horizontal, Theme.margin)
+
+            GlassEffectContainer(spacing: 24) {
+                HStack(spacing: 20) {
+                    Button { session.skipBackward() } label: {
+                        Image(systemName: "gobackward.\(settings.playback.skipBackSeconds)")
+                            .font(.system(size: 26, weight: .semibold))
+                            .frame(width: 56, height: 56)
+                    }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .accessibilityLabel("Skip back \(settings.playback.skipBackSeconds) seconds")
+
+                    Button { session.togglePlayPause() } label: {
+                        Image(systemName: session.snapshot.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 30, weight: .bold))
+                            .frame(width: 74, height: 74)
+                    }
+                    .prominentButton()
+                    .buttonBorderShape(.circle)
+                    .accessibilityLabel(session.snapshot.isPlaying ? "Pause" : "Play")
+
+                    Button { session.skipForward() } label: {
+                        Image(systemName: "goforward.\(settings.playback.skipForwardSeconds)")
+                            .font(.system(size: 26, weight: .semibold))
+                            .frame(width: 56, height: 56)
+                    }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .accessibilityLabel("Skip forward \(settings.playback.skipForwardSeconds) seconds")
+                }
+            }
+
+            ViewThatFits(in: .horizontal) {
+                shortcuts(item: item)
+                shortcuts(item: item).labelStyle(.iconOnly)
+            }
         }
-        .feedback("PlayerPane", data: item.title)
+    }
+
+    private func shortcuts(item: PlayableItem) -> some View {
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
+                Button {
+                    selectedPane = .effects
+                } label: {
+                    Text(Formatters.speed(item.effectiveConfig.speed))
+                }
+                .chipButton()
+                .accessibilityLabel("Playback speed \(Formatters.speed(item.effectiveConfig.speed))")
+
+                if item.effectiveConfig.smartSpeed != .off {
+                    Button { selectedPane = .effects } label: {
+                        Label("Smart", systemImage: "bolt.fill")
+                    }
+                    .chipButton()
+                    .tint(Theme.smartSpeed)
+                    .accessibilityLabel("Smart Speed")
+                }
+
+                if item.effectiveConfig.voiceBoost {
+                    Button { selectedPane = .effects } label: {
+                        Label("Boost", systemImage: "waveform.path.ecg")
+                    }
+                    .chipButton()
+                    .tint(Theme.voiceBoost)
+                    .accessibilityLabel("Voice Boost")
+                }
+
+                Button {
+                    showSleepSheet = true
+                } label: {
+                    if let rem = session.sleepTimerRemainingSeconds {
+                        Label(Formatters.clock(rem), systemImage: "moon.zzz.fill")
+                    } else if session.sleepTimer != .off {
+                        Label("Sleep", systemImage: "moon.zzz.fill")
+                    } else {
+                        Image(systemName: "moon.zzz")
+                    }
+                }
+                .chipButton()
+                .accessibilityLabel("Sleep timer")
+            }
+        }
     }
 
     // MARK: - Chapters & Bookmarks Pane

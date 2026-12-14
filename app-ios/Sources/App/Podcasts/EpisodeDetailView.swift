@@ -52,25 +52,22 @@ struct EpisodeDetailView: View {
         let item = entry.playableItem(settings: settings)
         let chapters = resolvedChapters(entry)
         let canPlay = downloadCenter.canPlay(entry.local)
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                hero(entry, item: item)
-                actions(entry, item: item, canPlay: canPlay)
-                if chapters.isEmpty {
-                    notes(entry)
-                } else {
-                    Picker("Section", selection: $pane) {
-                        ForEach(Pane.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    switch pane {
-                    case .notes: notes(entry)
-                    case .chapters: chapterList(entry, item: item, chapters: chapters, canPlay: canPlay)
-                    }
+        return MediaSections { size in
+            hero(entry, item: item, size: size)
+            actions(entry, item: item, canPlay: canPlay)
+        } secondary: {
+            if chapters.isEmpty {
+                notes(entry)
+            } else {
+                Picker("Section", selection: $pane) {
+                    ForEach(Pane.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                switch pane {
+                case .notes: notes(entry)
+                case .chapters: chapterList(entry, item: item, chapters: chapters, canPlay: canPlay)
                 }
             }
-            .padding(.horizontal, Theme.margin)
-            .padding(.bottom, 32)
         }
         .detailTitle(entry.podcast?.title ?? "Episode")
         .toolbar {
@@ -95,15 +92,19 @@ struct EpisodeDetailView: View {
 
     // MARK: Hero
 
-    private func hero(_ entry: EpisodeEntry, item: PlayableItem) -> some View {
-        VStack(spacing: 14) {
+    private func hero(_ entry: EpisodeEntry, item: PlayableItem, size: CGSize) -> some View {
+        let horizontal = size.height < 450 && size.width >= 480
+        let layout = horizontal ? AnyLayout(HStackLayout(spacing: 18)) : AnyLayout(VStackLayout(spacing: 14))
+        let cover = horizontal ? 132 : min(220, max(100, size.height - 290))
+        return layout {
             CoverArtworkView(
                 item: item,
                 downloadCenter: downloadCenter,
                 cornerRadius: Theme.cornerRadius,
                 targetPixels: 660
             )
-            .frame(maxWidth: 220)
+            .frame(maxWidth: cover)
+            .feedback("Artwork", data: entry.id)
             .shadow(color: .black.opacity(0.25), radius: 18, y: 10)
             .padding(.top, 8)
             VStack(spacing: 6) {

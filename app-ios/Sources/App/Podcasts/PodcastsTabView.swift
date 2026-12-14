@@ -113,38 +113,41 @@ struct PodcastsTabView: View {
         let pinned = summaries.filter(\.podcast.isPinned)
         let unpinned = summaries.filter { !$0.podcast.isPinned }
 
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                if !pinned.isEmpty {
-                    VStack(spacing: 14) {
-                        ForEach(pinned) { summary in
-                            PinnedPodcastCard(
-                                summary: summary,
-                                actions: actions,
-                                stateById: stateById,
-                                localById: localById,
-                                settings: settings,
-                                onTogglePin: { togglePin(summary.podcast) },
-                                onUnsubscribe: { unsubscribing = summary.podcast }
-                            )
+        GeometryReader { geometry in
+            let columns = LibraryColumns(geometry)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if !pinned.isEmpty {
+                        LazyVGrid(columns: columns.rows(inset: Theme.margin, spacing: 14), spacing: 14) {
+                            ForEach(pinned) { summary in
+                                PinnedPodcastCard(
+                                    summary: summary,
+                                    actions: actions,
+                                    stateById: stateById,
+                                    localById: localById,
+                                    settings: settings,
+                                    onTogglePin: { togglePin(summary.podcast) },
+                                    onUnsubscribe: { unsubscribing = summary.podcast }
+                                )
+                            }
                         }
+                        .padding(.horizontal, Theme.margin)
+                        .padding(.top, 8)
+                        .padding(.bottom, unpinned.isEmpty ? 28 : 20)
                     }
-                    .padding(.horizontal, Theme.margin)
-                    .padding(.top, 8)
-                    .padding(.bottom, unpinned.isEmpty ? 28 : 20)
-                }
 
-                if !unpinned.isEmpty {
-                    VStack(spacing: 2) {
-                        ForEach(unpinned) { summary in
-                            unpinnedRow(summary)
+                    if !unpinned.isEmpty {
+                        LazyVGrid(columns: columns.rows(), spacing: 2) {
+                            ForEach(unpinned) { summary in
+                                unpinnedRow(summary)
+                            }
                         }
+                        .padding(.top, pinned.isEmpty ? 6 : 0)
+                        .padding(.bottom, 28)
                     }
-                    .padding(.top, pinned.isEmpty ? 6 : 0)
-                    .padding(.bottom, 28)
                 }
+                .animation(.snappy, value: podcasts.map { "\($0.id)-\($0.isPinned)" })
             }
-            .animation(.snappy, value: podcasts.map { "\($0.id)-\($0.isPinned)" })
         }
         .overlay {
             if podcasts.isEmpty {
@@ -155,7 +158,6 @@ struct PodcastsTabView: View {
                 } actions: {
                     Button("Add Podcast") { showingAdd = true }.prominentButton()
                 }
-                .padding(.top, 120)
             }
         }
         .refreshable {

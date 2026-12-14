@@ -79,15 +79,7 @@ struct RootView: View {
                         downloadCenter: downloadCenter,
                         onOpenPlaylist: { playlist in listenPath.append(ListenRoute.playlist(playlist.id)) },
                         onJumpToTab: { tab in selectedTab = tab }
-                    ) { item, size in
-                        CoverArtworkView(
-                            item: item,
-                            downloadCenter: downloadCenter,
-                            cornerRadius: size >= 56 ? Theme.smallCornerRadius : Theme.tinyCornerRadius,
-                            targetPixels: size >= 100 ? 480 : 240
-                        )
-                        .frame(width: size, height: size)
-                    }
+                    )
                     .navigationDestination(for: ListenRoute.self) { route in
                         switch route {
                         case .playlist(let playlistId):

@@ -87,30 +87,38 @@ struct AudiobooksTabView: View {
 
     var body: some View {
         let visible = visibleEntries
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                filterChips
-                if entries.isEmpty {
-                    ContentUnavailableView(
-                        "No Audiobooks Yet",
-                        systemImage: "books.vertical",
-                        description: Text("Import your library with `bun run audiobooks import ~/Downloads/audiobooks`.")
-                    )
-                    .padding(.top, 60)
-                } else if visible.isEmpty {
-                    emptyFilterState
-                } else if filter == .series {
-                    seriesSections(visible)
-                } else if layout == .grid {
-                    grid(visible)
-                } else {
-                    list(visible)
+        GeometryReader { geometry in
+            let columns = LibraryColumns(geometry)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    filterChips
+                        .frame(maxWidth: columns.fold?.minX)
+                    if entries.isEmpty {
+                        ContentUnavailableView(
+                            "No Audiobooks Yet",
+                            systemImage: "books.vertical",
+                            description: Text("Import your library with `bun run audiobooks import ~/Downloads/audiobooks`.")
+                        )
+                        .padding(.top, 60)
+                    } else if visible.isEmpty {
+                        emptyFilterState
+                    } else if filter == .series {
+                        seriesSections(visible, columns: columns)
+                    } else if layout == .grid {
+                        grid(visible, columns: columns)
+                    } else {
+                        list(visible, columns: columns)
+                    }
                 }
+                .padding(.bottom, 24)
             }
-            .padding(.bottom, 24)
+            .scrollDismissesKeyboard(.immediately)
+            .safeAreaBar(edge: .top) {
+                header
+                    .frame(maxWidth: columns.fold?.minX)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
-        .scrollDismissesKeyboard(.immediately)
-        .safeAreaBar(edge: .top) { header }
         .tabRoot("Audiobooks", hidesNavigationBar: true)
         .navigationDestination(for: AudiobookRoute.self) { route in
             AudiobookDetailView(
@@ -200,7 +208,8 @@ struct AudiobooksTabView: View {
             }
             .padding(.horizontal, Theme.margin)
         }
-        .scrollClipDisabled()
+        .padding(.vertical, 4)
+        .clipped()
         .feedback("Filter Chips", data: filter.rawValue)
     }
 
@@ -219,8 +228,8 @@ struct AudiobooksTabView: View {
         .padding(.top, 40)
     }
 
-    private func list(_ visible: [AudiobookEntry]) -> some View {
-        LazyVStack(spacing: 2) {
+    private func list(_ visible: [AudiobookEntry], columns: LibraryColumns) -> some View {
+        LazyVGrid(columns: columns.rows(), spacing: 2) {
             ForEach(visible) { entry in
                 row(entry)
             }
@@ -308,8 +317,8 @@ struct AudiobooksTabView: View {
         }
     }
 
-    private func grid(_ visible: [AudiobookEntry]) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 14)], spacing: 18) {
+    private func grid(_ visible: [AudiobookEntry], columns: LibraryColumns) -> some View {
+        LazyVGrid(columns: columns.covers, spacing: 18) {
             ForEach(visible) { entry in
                 NavigationLink(value: AudiobookRoute(id: entry.id)) {
                     AudiobookCard(
@@ -327,7 +336,7 @@ struct AudiobooksTabView: View {
         .padding(.horizontal, Theme.margin)
     }
 
-    private func seriesSections(_ visible: [AudiobookEntry]) -> some View {
+    private func seriesSections(_ visible: [AudiobookEntry], columns: LibraryColumns) -> some View {
         let groups = Dictionary(grouping: visible) { SeriesTag($0.book.series[0]).name }
             .map { name, books in
                 (name: name, books: books.sorted { (SeriesTag($0.book.series[0]).position ?? .infinity) < (SeriesTag($1.book.series[0]).position ?? .infinity) })
@@ -346,9 +355,7 @@ struct AudiobooksTabView: View {
                             .foregroundStyle(Theme.textSecondary)
                     }
                     .padding(.horizontal, Theme.margin)
-                    ForEach(group.books) { entry in
-                        row(entry)
-                    }
+                    list(group.books, columns: columns)
                 }
             }
         }
@@ -458,7 +465,8 @@ struct AudiobookCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            CoverArtworkView(audiobook: entry.book, downloadCenter: downloadCenter, cornerRadius: Theme.cornerRadius, targetPixels: 360)
+            CoverArtworkView(audiobook: entry.book, downloadCenter: downloadCenter, cornerRadius: Theme.cornerRadius, targetPixels: 600)
+                .feedback("Artwork", data: entry.id)
                 .overlay(alignment: .topTrailing) {
                     DownloadStatusIcon(entry: entry, progressSlot: downloadCenter.progressSlot(for: entry.id), onArtwork: true)
                         .padding(6)

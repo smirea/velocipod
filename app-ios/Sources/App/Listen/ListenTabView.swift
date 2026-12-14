@@ -3,14 +3,13 @@ import SwiftUI
 
 /// Listen leads with what to resume: the newest book and the newest episode in progress as two big cards, then new
 /// episodes from followed shows, then Previously (the reverse queue of everything else started and unfinished).
-struct ListenTabView<Artwork: View>: View {
+struct ListenTabView: View {
     @Environment(LocalStore.self) private var store
     @Environment(\.openMedia) private var openMedia
     let session: PlayerSession
     let downloadCenter: DownloadCenter
     let onOpenPlaylist: (Playlist) -> Void
     let onJumpToTab: (AppTab) -> Void
-    @ViewBuilder let artwork: (PlayableItem, CGFloat) -> Artwork
 
     @Observe(Playlist.builtIn, async: true) private var playlists
     @Observe(Audiobook.summaries, async: true) private var audiobooks
@@ -19,10 +18,6 @@ struct ListenTabView<Artwork: View>: View {
     @Observe(MediaState.all, async: true) private var mediaStates
     @Observe(LocalMedia.all, async: true) private var localMedia
     @Observe(AppSettings.current, async: true) private var settings
-
-    @State private var cardRowWidth: CGFloat = 0
-
-    private static var rowArtworkSize: CGFloat { 64 }
 
     var body: some View {
         let stateById = Dictionary(mediaStates.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -58,9 +53,10 @@ struct ListenTabView<Artwork: View>: View {
         )
         .map { PlayableItem.make(episode: $0, podcast: podcastById[$0.podcastId], state: stateById[$0.id], local: localById[$0.id], settings: settings) }
         let publishedAt = Dictionary(episodes.map { ($0.id, $0.publishedAt) }, uniquingKeysWith: { a, _ in a })
-        let isEmpty = book == nil && episode == nil && fresh.isEmpty && previously.isEmpty && session.finishedPrompt == nil
+        let hasResume = book != nil || episode != nil || session.finishedPrompt != nil
+        let hasRows = !fresh.isEmpty || !previously.isEmpty
 
-        ScrollView {
+        MediaSections(canSplit: hasResume && hasRows, spacing: 28, inset: 0) { size in
             VStack(alignment: .leading, spacing: 28) {
                 if !playlists.isEmpty {
                     playlistsStrip(playlists: playlists, stateById: stateById, localById: localById)
@@ -75,29 +71,30 @@ struct ListenTabView<Artwork: View>: View {
                     resumeCards(book: book, episode: episode, stateById: stateById, localById: localById)
                 }
 
-                if !fresh.isEmpty {
-                    rows(fresh) { item in
-                        newEpisodeRow(item: item, publishedAt: publishedAt[item.id], local: localById[item.id])
-                    }
-                }
-
-                if !previously.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        sectionHeader("Previously")
-                        rows(previously) { item in
-                            previouslyRow(item: item, state: stateById[item.id], local: localById[item.id])
-                        }
-                    }
-                }
-
-                if isEmpty {
+                if !hasResume && !hasRows {
                     emptyState
                         .padding(.top, 36)
                         .padding(.horizontal, Theme.margin)
                 }
             }
+            .frame(maxWidth: size.height < 450 ? 390 : 540)
+            .frame(maxWidth: .infinity)
             .padding(.top, 8)
-            .padding(.bottom, 32)
+        } secondary: {
+            if !fresh.isEmpty {
+                rows(fresh) { item in
+                    newEpisodeRow(item: item, publishedAt: publishedAt[item.id], local: localById[item.id])
+                }
+            }
+
+            if !previously.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    sectionHeader("Previously")
+                    rows(previously) { item in
+                        previouslyRow(item: item, state: stateById[item.id], local: localById[item.id])
+                    }
+                }
+            }
         }
         .tabRoot("Listen", hidesNavigationBar: true)
         .feedback(self)
@@ -111,25 +108,23 @@ struct ListenTabView<Artwork: View>: View {
         stateById: [String: MediaState],
         localById: [String: LocalMedia]
     ) -> some View {
-        let size = max(120, (cardRowWidth - 14) / 2)
-        return HStack(alignment: .top, spacing: 14) {
+        HStack(alignment: .top, spacing: 14) {
             if let book {
-                resumeCard(item: book, size: size, state: stateById[book.id], local: localById[book.id])
+                resumeCard(item: book, state: stateById[book.id], local: localById[book.id])
             } else {
-                emptyCard(size: size, symbol: "book.closed.fill", title: "No book in progress", tint: Theme.audiobookAccent, tab: .audiobooks)
+                emptyCard(symbol: "book.closed.fill", title: "No book in progress", tint: Theme.audiobookAccent, tab: .audiobooks)
             }
             if let episode {
-                resumeCard(item: episode, size: size, state: stateById[episode.id], local: localById[episode.id])
+                resumeCard(item: episode, state: stateById[episode.id], local: localById[episode.id])
             } else {
-                emptyCard(size: size, symbol: "dot.radiowaves.left.and.right", title: "No episode in progress", tint: Theme.podcastAccent, tab: .podcasts)
+                emptyCard(symbol: "dot.radiowaves.left.and.right", title: "No episode in progress", tint: Theme.podcastAccent, tab: .podcasts)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { cardRowWidth = $0 }
         .padding(.horizontal, Theme.margin)
     }
 
-    private func resumeCard(item: PlayableItem, size: CGFloat, state: MediaState?, local: LocalMedia?) -> some View {
+    private func resumeCard(item: PlayableItem, state: MediaState?, local: LocalMedia?) -> some View {
         let isActive = session.activeMediaId == item.id
         let isPlaying = isActive && session.isPlaying
         let canPlay = downloadCenter.canPlay(local)
@@ -141,7 +136,8 @@ struct ListenTabView<Artwork: View>: View {
             session.play(item: item)
         } label: {
             VStack(alignment: .leading, spacing: 10) {
-                artwork(item, size)
+                CoverArtworkView(item: item, downloadCenter: downloadCenter, targetPixels: 600)
+                    .feedback("Artwork", data: item.title)
                     .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(item.title)
@@ -161,7 +157,7 @@ struct ListenTabView<Artwork: View>: View {
                     )
                 }
             }
-            .frame(width: size, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -182,14 +178,14 @@ struct ListenTabView<Artwork: View>: View {
         .feedback("ResumeCard", data: item.title)
     }
 
-    private func emptyCard(size: CGFloat, symbol: String, title: String, tint: Color, tab: AppTab) -> some View {
+    private func emptyCard(symbol: String, title: String, tint: Color, tab: AppTab) -> some View {
         Button {
             onJumpToTab(tab)
         } label: {
             VStack(alignment: .leading, spacing: 10) {
                 RoundedRectangle(cornerRadius: Theme.smallCornerRadius)
                     .fill(tint.opacity(0.1))
-                    .frame(width: size, height: size)
+                    .aspectRatio(1, contentMode: .fit)
                     .overlay {
                         Image(systemName: symbol)
                             .font(.system(size: 40, weight: .semibold))
@@ -202,7 +198,7 @@ struct ListenTabView<Artwork: View>: View {
                     .lineLimit(2, reservesSpace: true)
                     .multilineTextAlignment(.leading)
             }
-            .frame(width: size, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -304,7 +300,8 @@ struct ListenTabView<Artwork: View>: View {
             Button {
                 session.play(item: item)
             } label: {
-                artwork(item, Self.rowArtworkSize)
+                CoverArtworkView(item: item, downloadCenter: downloadCenter)
+                    .frame(width: 64, height: 64)
             }
             .buttonStyle(.plain)
             .disabled(!canPlay)
@@ -550,5 +547,6 @@ private struct LiveProgress: View {
             .font(AppFont.rowDetail)
             .foregroundStyle(Theme.textSecondary)
         }
+        .feedback(self)
     }
 }

@@ -71,11 +71,12 @@ struct PodcastDetailView: View {
             latestPublishedAt: episodes.map(\.publishedAt).max()
         )
 
-        ScrollView {
+        MediaSections(canSplit: podcast != nil, spacing: 0, inset: 0) { _ in
+            if let podcast {
+                header(podcast, recentUnplayed: unplayedParts.recent.count, olderUnplayed: unplayedParts.older.count)
+            }
+        } secondary: {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if let podcast {
-                    header(podcast, recentUnplayed: unplayedParts.recent.count, olderUnplayed: unplayedParts.older.count)
-                }
                 Picker("Episodes", selection: $filter) {
                     ForEach(EpisodeFilter.allCases) { Text($0.rawValue).tag($0) }
                 }
@@ -100,7 +101,6 @@ struct PodcastDetailView: View {
                     archiveEpisodes(window: window, sortOrder: sortOrder, now: now, stateById: stateById, localById: localById)
                 }
             }
-            .padding(.bottom, 32)
         }
         .refreshable {
             _ = try? await PodcastService().refresh(podcastId: podcastId)
