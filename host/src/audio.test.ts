@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { findCleanEndCut, findCleanStartCut, refineSkipSegments, type PcmWindow } from "./audio";
+import { decisionRows } from "./gemini";
 
 const SAMPLE_RATE = 16_000;
 
@@ -17,6 +18,34 @@ function synthWindow(durationSec: number, activeSpans: Array<[number, number, nu
 }
 
 describe("acoustic boundary refinement", () => {
+  test("Gemini can keep a guest's last words when the sponsor starts in the same sentence", () => {
+    const words = [
+      { word: "Exactly.", startTime: 1, endTime: 1.5 },
+      { word: "Today", startTime: 1.6, endTime: 2 },
+      { word: "is", startTime: 2, endTime: 2.2 },
+      { word: "sponsored", startTime: 2.2, endTime: 2.7 },
+      { word: "by", startTime: 2.7, endTime: 3 },
+      { word: "Acme.", startTime: 3, endTime: 3.5 },
+    ];
+    const rows = decisionRows([[1, 3.5, "Exactly. Today is sponsored by Acme.", 1]], words);
+    expect(rows.map(([start, end, text]) => [start, end, text])).toEqual([
+      [1, 1.5, "Exactly."],
+      [1.6, 3.5, "Today is sponsored by Acme."],
+    ]);
+  });
+
+  test("Gemini preserves brief speech between ads and the signoff after a late ad", async () => {
+    const cuts = await refineSkipSegments(
+      [{ startIndex: 0, endIndex: 0, kind: "ad" }, { startIndex: 2, endIndex: 2, kind: "ad" }],
+      [[0, 12, "Sponsor.", 1], [12, 13, "We're back.", 1], [13, 25, "Promo.", 1], [25, 28, "See you next week!", 1]],
+      [], 28, async () => null, "protectSpeech",
+    );
+    expect(cuts).toHaveLength(2);
+    expect(cuts[0].endSeconds).toBeLessThan(12);
+    expect(cuts[1].startSeconds).toBeGreaterThanOrEqual(13);
+    expect(cuts[1].endSeconds).toBeLessThan(25);
+  });
+
   test("snaps start cut to silence after content speech even when a music bumper follows", () => {
     // Window starts at t=9.0s:
     // - Last content word starts at 9.2s, speech ends at 9.6s

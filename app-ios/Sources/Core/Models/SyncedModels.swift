@@ -652,11 +652,16 @@ struct ListeningStats: Codable, Hashable, Sendable {
     var skipSavedSeconds: Double = 0
 }
 
+enum AdStrategy: String, Codable, Sendable {
+    case harness, gemini
+}
+
 struct HostSettings: Codable, Hashable, Sendable {
     /// `nil` = Unlimited (subject to `freeSpaceFloorBytes`).
     var storageCapBytes: Int64?
     /// Always preserve at least 50 GB free on the external archive drive.
     var freeSpaceFloorBytes: Int64 = 50 * 1024 * 1024 * 1024
+    var adStrategy: AdStrategy = .harness
     var harness: String = "grok"
     var model: String = "grok-4.7"
     var reasoningEffort: String = "medium"

@@ -173,6 +173,7 @@ export async function refineSkipSegments(
   words: TranscriptWord[],
   durationSeconds: number,
   readWindow: PcmWindowReader,
+  boundaryPolicy: "harness" | "protectSpeech" = "harness",
 ): Promise<SkipSegment[]> {
   if (!candidates.length || !sentences.length) return [];
 
@@ -217,8 +218,18 @@ export async function refineSkipSegments(
 
     startSeconds = Math.max(0, Math.min(durationSeconds, Math.round(startSeconds * 100) / 100));
     endSeconds = Math.max(startSeconds, Math.min(durationSeconds, Math.round(endSeconds * 100) / 100));
+    if (boundaryPolicy === "protectSpeech") {
+      const prev = sentences[startIdx - 1];
+      const next = sentences[endIdx + 1];
+      if (prev) startSeconds = Math.max(startSeconds, Math.min(prev[1], startSentence[0]));
+      if (next) {
+        endSeconds = Math.min(durationSeconds, next[0] - SPEECH_LEAD_IN_SECONDS, endSentence[1] + 1.5, Math.max(endSeconds, endSentence[1]));
+      }
+    }
     if (endSeconds - startSeconds < MIN_AD_SECONDS) continue;
-    if (durationSeconds - endSeconds <= POST_ROLL_TAIL_SECONDS) endSeconds = durationSeconds;
+    if (durationSeconds - endSeconds <= POST_ROLL_TAIL_SECONDS && (boundaryPolicy === "harness" || endIdx === sentences.length - 1)) {
+      endSeconds = durationSeconds;
+    }
 
     refined.push({
       startSeconds,
@@ -231,6 +242,8 @@ export async function refineSkipSegments(
   }
 
   refined.sort((a, b) => a.startSeconds - b.startSeconds);
+  // Gemini already groups contiguous rows. Even a short gap can be a return to the show.
+  if (boundaryPolicy === "protectSpeech") return refined;
   const merged: SkipSegment[] = [];
   for (const seg of refined) {
     const prev = merged.at(-1);

@@ -32,6 +32,7 @@ export type HostSettings = {
   /** `null` means Unlimited (subject to `freeSpaceFloorBytes`). */
   storageCapBytes: number | null;
   freeSpaceFloorBytes: number;
+  adStrategy: "harness" | "gemini";
   harness: string;
   model: string;
   reasoningEffort: string;
@@ -41,6 +42,7 @@ export type HostSettings = {
 export const DEFAULT_HOST_SETTINGS: HostSettings = {
   storageCapBytes: null,
   freeSpaceFloorBytes: 50 * 1024 * 1024 * 1024,
+  adStrategy: "harness",
   harness: "grok",
   model: "grok-4.7",
   reasoningEffort: "medium",

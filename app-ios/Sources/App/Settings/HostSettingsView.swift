@@ -61,6 +61,9 @@ struct HostSettingsView: View {
                 }
                 capCard
                 adRemovalCard(host: host)
+                if settings.host.adStrategy == .harness {
+                    harnessCard(host: host)
+                }
             }
             .padding(.horizontal, Theme.margin)
             .padding(.bottom, 32)
@@ -311,15 +314,10 @@ struct HostSettingsView: View {
     }
 
     private func adRemovalCard(host: HostStatus?) -> some View {
-        let harnesses = availableHarnessChoices(host: host)
-        let activeHarness = harnesses.first { $0.id == settings.host.harness }
-        let models = availableModelChoices(for: activeHarness)
-        let activeModel = models.first { $0.id == settings.host.model }
-        let efforts = availableEffortChoices(for: activeModel)
-
+        let gemini = host?.harnesses.first { $0.id == "gemini-decision-2" }
         return StorageCard(
-            title: "Ad Removal",
-            footer: "Episodes are transcribed locally with FluidAudio on your Mac, scanned with your chosen CLI harness, and refined to silence boundaries. Skipped ad ranges appear in purple on the scrubber."
+            title: "Ad Strategy",
+            footer: "Measured by speech time in 76 clips from 18 episodes. CLI results use Grok 4.7 at Medium. Your choice applies to new scans."
         ) {
             Toggle("Skip Podcast Ads", isOn: Binding(
                 get: { settings.host.adSkippingEnabled },
@@ -329,6 +327,45 @@ struct HostSettingsView: View {
 
             Divider()
 
+            AdStrategyRow(
+                title: "CLI Harness",
+                detail: "Choose a model on your Mac to mark ad breaks in chunks of the transcript.",
+                detection: "99.1%",
+                lost: "85s",
+                selected: settings.host.adStrategy == .harness
+            ) {
+                updateHost { $0.adStrategy = .harness }
+            }
+
+            Divider()
+
+            AdStrategyRow(
+                title: "Gemini Decision 2",
+                detail: "Google checks the full transcript and reviews unclear lines in context. About 1.3¢ per audio hour.",
+                detection: "99.9%",
+                lost: "0s",
+                selected: settings.host.adStrategy == .gemini
+            ) {
+                updateHost { $0.adStrategy = .gemini }
+            }
+            .disabled(gemini?.available != true)
+
+            if gemini?.available != true {
+                Text(gemini?.detail ?? "Connect to an updated Mac host to enable Gemini.")
+                    .font(AppFont.rowDetail)
+                    .foregroundStyle(Theme.warning)
+            }
+        }
+    }
+
+    private func harnessCard(host: HostStatus?) -> some View {
+        let harnesses = availableHarnessChoices(host: host)
+        let activeHarness = harnesses.first { $0.id == settings.host.harness }
+        let models = availableModelChoices(for: activeHarness)
+        let activeModel = models.first { $0.id == settings.host.model }
+        let efforts = availableEffortChoices(for: activeModel)
+
+        return StorageCard(title: "CLI Settings") {
             LabeledContent("Harness") {
                 Picker("Harness", selection: Binding(
                     get: { settings.host.harness },
@@ -429,7 +466,7 @@ struct HostSettingsView: View {
     }
 
     private func availableHarnessChoices(host: HostStatus?) -> [HostHarnessInfo] {
-        var list = host?.harnesses ?? [
+        var list = host?.harnesses.filter { $0.id != "gemini-decision-2" } ?? [
             HostHarnessInfo(
                 id: "grok",
                 label: "Grok",
@@ -477,6 +514,57 @@ struct HostSettingsView: View {
             list.insert(settings.host.reasoningEffort, at: 0)
         }
         return list
+    }
+}
+
+private struct AdStrategyRow: View {
+    let title: String
+    let detail: String
+    let detection: String
+    let lost: String
+    let selected: Bool
+    let select: () -> Void
+
+    var body: some View {
+        Button(action: select) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(selected ? Theme.adSkip : Theme.textSecondary)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(title).font(AppFont.rowTitle)
+                    Text(detail).font(.subheadline).foregroundStyle(Theme.textSecondary)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 18) { metrics }.fixedSize()
+                        VStack(alignment: .leading, spacing: 3) { metrics }
+                    }
+                    .padding(.top, 2)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(Text("\(detail) Ads detected, \(detection). Show skipped by mistake, \(lost)."))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .feedback(self)
+    }
+
+    @ViewBuilder private var metrics: some View {
+        metric("Ads detected", detection)
+        metric("Show lost", lost)
+    }
+
+    private func metric(_ label: String, _ value: String) -> some View {
+        HStack(spacing: 4) {
+            Text(value).font(AppFont.chip).monospacedDigit()
+            Text(label).font(AppFont.rowDetail).foregroundStyle(Theme.textSecondary)
+        }
+        .feedback(label, data: value)
     }
 }
 

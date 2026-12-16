@@ -6,6 +6,7 @@ import { DEV_OWNER_TOKEN } from "../../server/src/config";
 import { HOST_STATUS_ID } from "../../shared/db/schema";
 import { decodePcmWindow, downloadAudioToFile, probeAudioMetrics, refineSkipSegments } from "./audio";
 import env from "./env";
+import { decisionRows, detectAdsWithGemini, GEMINI_MODEL, geminiStatus } from "./gemini";
 import { detectAdsWithHarness, probeHarnesses } from "./harnesses";
 import { startHostServer } from "./server";
 import {
@@ -75,6 +76,8 @@ function resolveHarnessChoice(
 }
 
 async function main() {
+  // The host has already read its key. Don't pass it on to CLI harnesses.
+  delete process.env.GEMINI_API_KEY;
   const isLocalApi = isLoopbackUrl(env.API_URL);
   if (!isLocalApi && (!env.OWNER_TOKEN || env.OWNER_TOKEN === DEV_OWNER_TOKEN)) {
     throw new Error("OWNER_TOKEN is required when running host against a non-local API_URL.");
@@ -115,7 +118,7 @@ async function main() {
       archiveEpisodeCount: measured.audioFiles.size,
       queueDepth,
       processingEpisodeId,
-      harnesses,
+      harnesses: [...harnesses, geminiStatus(env.GEMINI_API_KEY)],
       lastSeenAt: now,
       lastError: drive.mounted ? lastError : drive.error,
       updatedAt: now,
@@ -208,6 +211,10 @@ async function main() {
 
     const startedMs = performance.now();
     try {
+      const settings = store.readHostSettings();
+      const gemini = settings.adStrategy === "gemini";
+      const key = env.GEMINI_API_KEY;
+      if (gemini && !key) throw new Error("Gemini Decision 2 requires GEMINI_API_KEY on the Mac host.");
       // 1. Download canonical audio onto the external drive (or reuse if already present).
       let audioPath = findExistingAudioPath(archiveDir, episode.podcastId, episode.id, episode.audioUrl);
       let sizeBytes: number;
@@ -254,34 +261,35 @@ async function main() {
         writeFileSync(paths.meta, JSON.stringify({ id: episode.id, audioHash: sha256 }, null, 2));
       }
 
-      // 4. Harness-driven ad detection + 10 ms acoustic boundary snapping.
-      const hostSettings = store.readHostSettings();
-      const choice = resolveHarnessChoice(hostSettings, harnesses);
-      const candidates = await detectAdsWithHarness({
-        harness: choice.harness,
-        model: choice.model,
-        reasoningEffort: choice.reasoningEffort,
-        segments: transcript!.segments,
-        meta: {
-          podcastTitle: podcast?.title ?? "Podcast",
-          podcastAuthor: podcast?.author ?? "",
-          episodeTitle: episode.title,
-          summary: episode.summary,
-        },
-        workDir: join(tmpDir, "harness"),
-        episodeId: safeId(episode.id),
-      });
+      const segments = gemini ? decisionRows(transcript!.segments, words!) : transcript!.segments;
+      const podcastTitle = podcast?.title ?? "Podcast";
+      let candidates;
+      let processedWith: string;
+      if (gemini) {
+        candidates = await detectAdsWithGemini(key!, `${podcastTitle} — ${episode.title}`, segments);
+        processedWith = GEMINI_MODEL;
+      } else {
+        const choice = resolveHarnessChoice(settings, harnesses);
+        candidates = await detectAdsWithHarness({
+          ...choice,
+          segments,
+          meta: { podcastTitle, podcastAuthor: podcast?.author ?? "", episodeTitle: episode.title, summary: episode.summary },
+          workDir: join(tmpDir, "harness"),
+          episodeId: safeId(episode.id),
+        });
+        processedWith = `${choice.harness}/${choice.model}/${choice.reasoningEffort}`;
+      }
 
       const skipSegments = await refineSkipSegments(
         candidates,
-        transcript!.segments,
+        segments,
         words!,
         durationSeconds,
         (s, e) => decodePcmWindow(audioPath!, s, e),
+        gemini ? "protectSpeech" : "harness",
       );
 
       const processedAt = new Date().toISOString();
-      const processedWith = `${choice.harness}/${choice.model}/${choice.reasoningEffort}`;
       writeFileSync(
         paths.meta,
         JSON.stringify(
