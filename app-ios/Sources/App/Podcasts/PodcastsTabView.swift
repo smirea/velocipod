@@ -63,13 +63,7 @@ enum PodcastRoute: Hashable {
 struct PodcastsTabView: View {
     @Environment(LocalStore.self) private var store
 
-    let downloadCenter: DownloadCenter
-    let onPlay: (PlayableItem) -> Void
-    let onQueueNext: (PlayableItem) -> Void
-    let onDownload: (PlayableItem) -> Void
-    let onRemoveDownload: (String) -> Void
-    let activeMediaId: String?
-    let isPlaying: Bool
+    let actions: PodcastPlaybackActions
 
     @Observe(Podcast.subscribed, async: true) private var podcasts
     @Observe(Episode.summaries, async: true) private var episodes
@@ -82,18 +76,6 @@ struct PodcastsTabView: View {
     @State private var error: String?
 
     private static let artworkSize: CGFloat = 56
-
-    private var actions: PodcastPlaybackActions {
-        PodcastPlaybackActions(
-            downloadCenter: downloadCenter,
-            onPlay: onPlay,
-            onQueueNext: onQueueNext,
-            onDownload: onDownload,
-            onRemoveDownload: onRemoveDownload,
-            activeMediaId: activeMediaId,
-            isPlaying: isPlaying
-        )
-    }
 
     var body: some View {
         let stateById = Dictionary(states.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -202,7 +184,7 @@ struct PodcastsTabView: View {
         return NavigationLink(value: PodcastRoute.podcast(podcast.id)) {
             PodcastListRow(
                 podcast: podcast,
-                downloadCenter: downloadCenter,
+                downloadCenter: actions.downloadCenter,
                 artworkSize: Self.artworkSize,
                 recentCount: summary.recentCount,
                 hasUnread: summary.hasUnread,

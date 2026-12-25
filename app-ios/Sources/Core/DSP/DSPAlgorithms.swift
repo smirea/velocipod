@@ -13,25 +13,9 @@ struct SkipSegment: Codable, Hashable, Sendable {
     let startSeconds: Double
     let endSeconds: Double
     let kind: SkipSegmentKind
-    let confidence: Double?
-    let label: String?
-    var enabled: Bool
-
-    init(
-        startSeconds: Double,
-        endSeconds: Double,
-        kind: SkipSegmentKind,
-        confidence: Double? = nil,
-        label: String? = nil,
-        enabled: Bool = true
-    ) {
-        self.startSeconds = startSeconds
-        self.endSeconds = endSeconds
-        self.kind = kind
-        self.confidence = confidence
-        self.label = label
-        self.enabled = enabled
-    }
+    var confidence: Double? = nil
+    var label: String? = nil
+    var enabled: Bool = true
 }
 
 /// Resolves intro/outro + ad skip ranges deterministically without infinite skip loops when the user scrubs back.

@@ -106,20 +106,11 @@ enum ShowNotesParser {
 
         let descriptionAttr = buildAttributedString(from: descriptionBlocks)
         let descriptionPlain = joinPlainText(descriptionBlocks)
-        if sponsorBlocks.isEmpty {
-            return ParsedShowNotes(
-                description: descriptionAttr,
-                descriptionText: descriptionPlain,
-                sponsors: nil,
-                sponsorsText: nil
-            )
-        }
-
         return ParsedShowNotes(
             description: descriptionAttr,
             descriptionText: descriptionPlain,
-            sponsors: buildAttributedString(from: sponsorBlocks),
-            sponsorsText: joinPlainText(sponsorBlocks)
+            sponsors: sponsorBlocks.isEmpty ? nil : buildAttributedString(from: sponsorBlocks),
+            sponsorsText: sponsorBlocks.isEmpty ? nil : joinPlainText(sponsorBlocks)
         )
     }
 

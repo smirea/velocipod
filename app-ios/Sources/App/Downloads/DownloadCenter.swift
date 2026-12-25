@@ -478,13 +478,6 @@ final class DownloadCenter: DownloadCenterProtocol {
 
     func download(item: PlayableItem, manual: Bool, allowCellularOverride: Bool) {
         prefetchCovers(item.artworkKeys)
-        if item.mediaKind == .audiobook, let key = item.mediaKey {
-            enqueue(
-                mediaId: item.id, kind: .audiobook, source: .r2(key: key), expectedBytes: item.audioSizeBytes,
-                allowsCellular: item.allowsCellular || allowCellularOverride, manual: manual, resetOverrides: manual
-            )
-            return
-        }
         guard item.mediaKind == .episode, let remoteURL = item.remoteAudioURL else {
             if let key = item.mediaKey {
                 enqueue(

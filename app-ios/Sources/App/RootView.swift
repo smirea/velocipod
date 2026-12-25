@@ -93,15 +93,7 @@ struct RootView: View {
 
             Tab("Podcasts", systemImage: "dot.radiowaves.left.and.right", value: .podcasts) {
                 NavigationStack(path: $podcastsPath) {
-                    PodcastsTabView(
-                        downloadCenter: downloadCenter,
-                        onPlay: { item in session.play(item: item) },
-                        onQueueNext: { item in session.addToQueue(item, playNext: true) },
-                        onDownload: { item in downloadCenter.download(item: item, manual: true, allowCellularOverride: item.allowsCellular) },
-                        onRemoveDownload: { mediaId in downloadCenter.removeLocalFile(mediaId: mediaId, kind: .episode) },
-                        activeMediaId: session.activeMediaId,
-                        isPlaying: session.isPlaying
-                    )
+                    PodcastsTabView(actions: podcastActions)
                     .navigationDestination(for: MediaRoute.self, destination: mediaDetail)
                 }
                 .environment(\.openMedia, OpenMediaAction(tab: .podcasts) { podcastsPath.append(MediaRoute($0)) })

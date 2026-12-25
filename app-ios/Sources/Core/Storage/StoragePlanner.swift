@@ -1,61 +1,23 @@
 import Foundation
 
 struct StoragePlannerInput: Sendable {
-    var settings: StorageSettings
-    var podcastSettings: PodcastGlobalSettings
-    var hostSettings: HostSettings
-    var hostStatus: HostStatus?
-    var hostReachable: Bool
-    var mirrors: [String: EpisodeMirror]
-    var audiobooks: [Audiobook]
-    var podcasts: [Podcast]
-    var episodes: [Episode]
-    var states: [String: MediaState]
-    var localMedia: [String: LocalMedia]
-    var queueItemIds: [String]
-    var activeMediaId: String?
+    var settings: StorageSettings = StorageSettings()
+    var podcastSettings: PodcastGlobalSettings = PodcastGlobalSettings()
+    var hostSettings: HostSettings = HostSettings()
+    var hostStatus: HostStatus? = nil
+    var hostReachable: Bool = false
+    var mirrors: [String: EpisodeMirror] = [:]
+    var audiobooks: [Audiobook] = []
+    var podcasts: [Podcast] = []
+    var episodes: [Episode] = []
+    var states: [String: MediaState] = [:]
+    var localMedia: [String: LocalMedia] = [:]
+    var queueItemIds: [String] = []
+    var activeMediaId: String? = nil
     var availableDiskBytes: Int64
-    var inFlightReceivedBytes: [String: Int64]
+    var inFlightReceivedBytes: [String: Int64] = [:]
     var onWiFi: Bool
-    var now: Date
-
-    init(
-        settings: StorageSettings = StorageSettings(),
-        podcastSettings: PodcastGlobalSettings = PodcastGlobalSettings(),
-        hostSettings: HostSettings = HostSettings(),
-        hostStatus: HostStatus? = nil,
-        hostReachable: Bool = false,
-        mirrors: [String: EpisodeMirror] = [:],
-        audiobooks: [Audiobook] = [],
-        podcasts: [Podcast] = [],
-        episodes: [Episode] = [],
-        states: [String: MediaState] = [:],
-        localMedia: [String: LocalMedia] = [:],
-        queueItemIds: [String] = [],
-        activeMediaId: String? = nil,
-        availableDiskBytes: Int64,
-        inFlightReceivedBytes: [String: Int64] = [:],
-        onWiFi: Bool,
-        now: Date = .now
-    ) {
-        self.settings = settings
-        self.podcastSettings = podcastSettings
-        self.hostSettings = hostSettings
-        self.hostStatus = hostStatus
-        self.hostReachable = hostReachable
-        self.mirrors = mirrors
-        self.audiobooks = audiobooks
-        self.podcasts = podcasts
-        self.episodes = episodes
-        self.states = states
-        self.localMedia = localMedia
-        self.queueItemIds = queueItemIds
-        self.activeMediaId = activeMediaId
-        self.availableDiskBytes = availableDiskBytes
-        self.inFlightReceivedBytes = inFlightReceivedBytes
-        self.onWiFi = onWiFi
-        self.now = now
-    }
+    var now: Date = .now
 }
 
 /// Stable priority key. Deliberately built only from user intent and catalog facts (never a last-accessed

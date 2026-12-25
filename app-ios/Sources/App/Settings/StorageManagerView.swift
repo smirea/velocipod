@@ -117,20 +117,15 @@ struct StorageManagerView: View {
 
     // MARK: Settings cards
 
-    /// Budget options are binary gigabytes (like the 2 GiB floor default), so label them as whole "GB".
-    private static func gigabytes(_ bytes: Int64) -> String {
-        "\((Double(bytes) / 1_073_741_824).formatted(.number.precision(.fractionLength(0...1)))) GB"
-    }
-
     private var budgetCard: some View {
-        StorageCard(title: "Budget", footer: "Podcasts auto-download per show rules; audiobooks download only when you play, download, or keep them offline. Unlimited always leaves \(Self.gigabytes(settings.storage.freeSpaceFloorBytes)) free on the device. When over budget, finished items go first, then unstarted ones, and kept-offline items never.") {
+        StorageCard(title: "Budget", footer: "Podcasts auto-download per show rules; audiobooks download only when you play, download, or keep them offline. Unlimited always leaves \(Formatters.gigabytes(settings.storage.freeSpaceFloorBytes)) free on the device. When over budget, finished items go first, then unstarted ones, and kept-offline items never.") {
             LabeledContent("Storage Budget") {
                 Picker("Storage Budget", selection: Binding(
                     get: { settings.storage.budgetBytes },
                     set: { value in updateStorage { $0.budgetBytes = value } }
                 )) {
                     ForEach(Self.budgets, id: \.self) { budget in
-                        Text(budget.map(Self.gigabytes) ?? "Unlimited").tag(budget)
+                        Text(budget.map(Formatters.gigabytes) ?? "Unlimited").tag(budget)
                     }
                 }
                 .labelsHidden()
@@ -142,7 +137,7 @@ struct StorageManagerView: View {
                     set: { value in updateStorage { $0.freeSpaceFloorBytes = value } }
                 )) {
                     ForEach(Self.floors, id: \.self) { floor in
-                        Text(Self.gigabytes(floor)).tag(floor)
+                        Text(Formatters.gigabytes(floor)).tag(floor)
                     }
                 }
                 .labelsHidden()
@@ -302,9 +297,9 @@ struct StorageUsageCard: View {
             .accessibilityHidden(true)
             .feedback("Usage Bar", data: (audiobooks: audiobookBytes, podcasts: podcastBytes, free: freeBytes))
             HStack(spacing: 14) {
-                legend("Audiobooks", bytes: audiobookBytes, color: Theme.audiobookAccent)
-                legend("Podcasts", bytes: podcastBytes, color: Theme.voiceBoost)
-                legend("Free", bytes: freeBytes, color: Theme.separator)
+                StorageLegend(title: "Audiobooks", bytes: audiobookBytes, color: Theme.audiobookAccent)
+                StorageLegend(title: "Podcasts", bytes: podcastBytes, color: Theme.voiceBoost)
+                StorageLegend(title: "Free", bytes: freeBytes, color: Theme.separator)
             }
             if pinnedExceedsBudget {
                 Label("Kept-offline and playing items alone exceed the budget. Unpin something or raise the budget.", systemImage: "exclamationmark.triangle.fill")
@@ -325,7 +320,14 @@ struct StorageUsageCard: View {
         Rectangle().fill(color).frame(width: max(0, width))
     }
 
-    private func legend(_ title: String, bytes: Int64, color: Color) -> some View {
+}
+
+struct StorageLegend: View {
+    let title: String
+    let bytes: Int64
+    let color: Color
+
+    var body: some View {
         HStack(spacing: 6) {
             Circle().fill(color).frame(width: 8, height: 8).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
@@ -337,6 +339,21 @@ struct StorageUsageCard: View {
     }
 }
 
+private struct StorageArtwork: View {
+    let item: StorageItem
+    let downloadCenter: DownloadCenter
+
+    var body: some View {
+        CoverArtworkView(
+            keys: item.artKeys,
+            downloadCenter: downloadCenter,
+            cornerRadius: Theme.tinyCornerRadius,
+            placeholderSymbol: item.local.mediaKind == .audiobook ? "book.closed.fill" : "dot.radiowaves.left.and.right",
+            tint: item.local.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent
+        )
+    }
+}
+
 struct ActiveDownloadRow: View {
     let item: StorageItem
     let progressSlot: DownloadProgressSlot
@@ -345,7 +362,7 @@ struct ActiveDownloadRow: View {
     var body: some View {
         let progress = progressSlot.fraction
         HStack(spacing: 12) {
-            artwork
+            StorageArtwork(item: item, downloadCenter: downloadCenter)
                 .frame(width: 40, height: 40)
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.title)
@@ -388,17 +405,6 @@ struct ActiveDownloadRow: View {
         .feedback(self)
     }
 
-    @ViewBuilder
-    private var artwork: some View {
-        CoverArtworkView(
-            keys: item.artKeys,
-            downloadCenter: downloadCenter,
-            cornerRadius: Theme.tinyCornerRadius,
-            placeholderSymbol: item.local.mediaKind == .audiobook ? "book.closed.fill" : "dot.radiowaves.left.and.right",
-            tint: item.local.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent
-        )
-    }
-
     private var statusText: String {
         switch item.local.state {
         case .failed: "Failed: \(item.local.errorMessage ?? "Unknown error")"
@@ -416,14 +422,8 @@ struct DownloadedItemRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            CoverArtworkView(
-                keys: item.artKeys,
-                downloadCenter: downloadCenter,
-                cornerRadius: Theme.tinyCornerRadius,
-                placeholderSymbol: item.local.mediaKind == .audiobook ? "book.closed.fill" : "dot.radiowaves.left.and.right",
-                tint: item.local.mediaKind == .audiobook ? Theme.audiobookAccent : Theme.podcastAccent
-            )
-            .frame(width: 40, height: 40)
+            StorageArtwork(item: item, downloadCenter: downloadCenter)
+                .frame(width: 40, height: 40)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title)
                     .font(AppFont.rowTitle)

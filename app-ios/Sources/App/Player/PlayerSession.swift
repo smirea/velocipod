@@ -315,13 +315,11 @@ final class PlayerSession {
     }
 
     func skipForward() {
-        let settings = (try? store.readBlocking { try AppSettings.current.fetch($0) }) ?? AppSettings()
-        seek(to: snapshot.currentTimeSeconds + Double(settings.playback.skipForwardSeconds), recordUndo: false, bypassSkipAtStart: false)
+        seek(to: snapshot.currentTimeSeconds + Double(skipForwardSeconds), recordUndo: false, bypassSkipAtStart: false)
     }
 
     func skipBackward() {
-        let settings = (try? store.readBlocking { try AppSettings.current.fetch($0) }) ?? AppSettings()
-        seek(to: snapshot.currentTimeSeconds - Double(settings.playback.skipBackSeconds), recordUndo: false, bypassSkipAtStart: true)
+        seek(to: snapshot.currentTimeSeconds - Double(skipBackSeconds), recordUndo: false, bypassSkipAtStart: true)
     }
 
     func remoteNextTrack() {
@@ -362,32 +360,10 @@ final class PlayerSession {
         changed: ConfigField = .all,
         persistScope: ConfigPersistScope? = .item
     ) {
-        guard let existing = currentItem else { return }
-        let item = PlayableItem(
-            id: existing.id,
-            mediaKind: existing.mediaKind,
-            title: existing.title,
-            subtitle: existing.subtitle,
-            author: existing.author,
-            podcastId: existing.podcastId,
-            durationSeconds: existing.durationSeconds,
-            sampleRateHz: existing.sampleRateHz,
-            integratedLufs: existing.integratedLufs,
-            chapters: existing.chapters,
-            skipSegments: existing.skipSegments,
-            mediaKey: existing.mediaKey,
-            remoteAudioURL: existing.remoteAudioURL,
-            coverKey: existing.coverKey,
-            artworkURL: existing.artworkURL,
-            fallbackArtworkURL: existing.fallbackArtworkURL,
-            pdfKey: existing.pdfKey,
-            transcriptKey: existing.transcriptKey,
-            summary: existing.summary,
-            audioSizeBytes: existing.audioSizeBytes,
-            initialPositionSeconds: snapshot.currentTimeSeconds,
-            effectiveConfig: config,
-            allowsCellular: existing.allowsCellular
-        )
+        guard var updated = currentItem else { return }
+        updated.initialPositionSeconds = snapshot.currentTimeSeconds
+        updated.effectiveConfig = config
+        let item = updated
         currentItem = item
         engine.updateConfig(config)
         updateNowPlayingInfo()
@@ -465,10 +441,7 @@ final class PlayerSession {
         cancelSleepTimer()
         sleepTimer = option
         lastChapterIndexForSleep = activeChapterIndex
-        switch option {
-        case .off:
-            sleepTimerRemainingSeconds = nil
-        case .minutes(let mins):
+        if case .minutes(let mins) = option {
             sleepTimerRemainingSeconds = Double(mins * 60)
             sleepTimerTask = Task { [weak self] in
                 while let self, !Task.isCancelled, let rem = self.sleepTimerRemainingSeconds {
@@ -486,8 +459,6 @@ final class PlayerSession {
                     self.sleepTimerRemainingSeconds = max(0, rem - 0.5)
                 }
             }
-        case .endOfChapter, .endOfItem:
-            sleepTimerRemainingSeconds = nil
         }
     }
 
@@ -520,16 +491,7 @@ final class PlayerSession {
     private func beginDownloadAndPlayWhenReady(item: PlayableItem, startAt: Double?, allowCellularOverride: Bool) {
         var queued = item
         if let startAt {
-            queued = PlayableItem(
-                id: item.id, mediaKind: item.mediaKind, title: item.title, subtitle: item.subtitle,
-                author: item.author, podcastId: item.podcastId, durationSeconds: item.durationSeconds,
-                sampleRateHz: item.sampleRateHz, integratedLufs: item.integratedLufs, chapters: item.chapters,
-                skipSegments: item.skipSegments, mediaKey: item.mediaKey, remoteAudioURL: item.remoteAudioURL,
-                coverKey: item.coverKey, artworkURL: item.artworkURL, fallbackArtworkURL: item.fallbackArtworkURL, pdfKey: item.pdfKey,
-                transcriptKey: item.transcriptKey,
-                summary: item.summary, audioSizeBytes: item.audioSizeBytes, initialPositionSeconds: startAt,
-                effectiveConfig: item.effectiveConfig, allowsCellular: item.allowsCellular
-            )
+            queued.initialPositionSeconds = startAt
         }
         pendingPlayItem = queued
         pendingPlayRequestedAt = .now
@@ -961,17 +923,10 @@ final class PlayerSession {
                 let podcast = try podcastId.flatMap { try Podcast.fetchOne(db, key: $0) }
                 return HostDownloadDecision.effectiveAdSkips(mirror: mirror, local: local, settings: settings, podcast: podcast)
             }
-            guard let resolved, let current = currentItem, current.id == existing.id, current.skipSegments != resolved else { return }
-            currentItem = PlayableItem(
-                id: current.id, mediaKind: current.mediaKind, title: current.title, subtitle: current.subtitle,
-                author: current.author, podcastId: current.podcastId, durationSeconds: current.durationSeconds,
-                sampleRateHz: current.sampleRateHz, integratedLufs: current.integratedLufs, chapters: current.chapters,
-                skipSegments: resolved, mediaKey: current.mediaKey, remoteAudioURL: current.remoteAudioURL,
-                coverKey: current.coverKey, artworkURL: current.artworkURL, fallbackArtworkURL: current.fallbackArtworkURL, pdfKey: current.pdfKey,
-                transcriptKey: current.transcriptKey, summary: current.summary, audioSizeBytes: current.audioSizeBytes,
-                initialPositionSeconds: snapshot.currentTimeSeconds, effectiveConfig: current.effectiveConfig,
-                allowsCellular: current.allowsCellular
-            )
+            guard let resolved, var current = currentItem, current.id == existing.id, current.skipSegments != resolved else { return }
+            current.skipSegments = resolved
+            current.initialPositionSeconds = snapshot.currentTimeSeconds
+            currentItem = current
             engine.updateSkipSegments(resolved)
         }
     }

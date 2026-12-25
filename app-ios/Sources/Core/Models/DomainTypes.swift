@@ -159,36 +159,6 @@ struct PodcastOverrides: Codable, Hashable, Sendable {
     var priority: DownloadPriority = .normal
     var sortOrder: PodcastSortOrder = .newestFirst
     var notificationsEnabled: Bool = false
-
-    init(
-        speed: Double? = nil,
-        smartSpeed: SmartSpeedAnalyzer.Strength? = nil,
-        voiceBoost: Bool? = nil,
-        adSkipping: Bool? = nil,
-        autoDownload: Bool? = nil,
-        keepLimit: EpisodeKeepLimit? = nil,
-        autoDeletePlayed: AutoDeletePolicy? = nil,
-        cellularOverride: CellularPolicy = .inherit,
-        introSkipSeconds: Double = 0,
-        outroSkipSeconds: Double = 0,
-        priority: DownloadPriority = .normal,
-        sortOrder: PodcastSortOrder = .newestFirst,
-        notificationsEnabled: Bool = false
-    ) {
-        self.speed = speed
-        self.smartSpeed = smartSpeed
-        self.voiceBoost = voiceBoost
-        self.adSkipping = adSkipping
-        self.autoDownload = autoDownload
-        self.keepLimit = keepLimit
-        self.autoDeletePlayed = autoDeletePlayed
-        self.cellularOverride = cellularOverride
-        self.introSkipSeconds = introSkipSeconds
-        self.outroSkipSeconds = outroSkipSeconds
-        self.priority = priority
-        self.sortOrder = sortOrder
-        self.notificationsEnabled = notificationsEnabled
-    }
 }
 
 struct MediaOverrides: Codable, Hashable, Sendable {
@@ -197,20 +167,6 @@ struct MediaOverrides: Codable, Hashable, Sendable {
     var voiceBoost: Bool?
     var cellularOverride: CellularPolicy = .inherit
     var priority: DownloadPriority = .normal
-
-    init(
-        speed: Double? = nil,
-        smartSpeed: SmartSpeedAnalyzer.Strength? = nil,
-        voiceBoost: Bool? = nil,
-        cellularOverride: CellularPolicy = .inherit,
-        priority: DownloadPriority = .normal
-    ) {
-        self.speed = speed
-        self.smartSpeed = smartSpeed
-        self.voiceBoost = voiceBoost
-        self.cellularOverride = cellularOverride
-        self.priority = priority
-    }
 }
 
 struct PlaylistRules: Codable, Hashable, Sendable {
@@ -220,22 +176,6 @@ struct PlaylistRules: Codable, Hashable, Sendable {
     var includeAudiobooks: Bool = false
     var downloadedOnly: Bool = false
     var unplayedOnly: Bool = true
-
-    init(
-        includedPodcastIds: [String] = [],
-        excludedPodcastIds: [String] = [],
-        priorityPodcastIds: [String] = [],
-        includeAudiobooks: Bool = false,
-        downloadedOnly: Bool = false,
-        unplayedOnly: Bool = true
-    ) {
-        self.includedPodcastIds = includedPodcastIds
-        self.excludedPodcastIds = excludedPodcastIds
-        self.priorityPodcastIds = priorityPodcastIds
-        self.includeAudiobooks = includeAudiobooks
-        self.downloadedOnly = downloadedOnly
-        self.unplayedOnly = unplayedOnly
-    }
 }
 
 struct EffectivePlaybackConfig: Hashable, Sendable {
@@ -257,69 +197,19 @@ struct PlayableItem: Identifiable, Hashable, Sendable {
     let sampleRateHz: Int
     let integratedLufs: Double?
     let chapters: [MediaChapter]
-    let skipSegments: [SkipSegment]
+    var skipSegments: [SkipSegment]
     let mediaKey: String?
     let remoteAudioURL: URL?
     let coverKey: String?
     let artworkURL: URL?
-    let fallbackArtworkURL: URL?
+    var fallbackArtworkURL: URL? = nil
     let pdfKey: String?
     let transcriptKey: String?
     let summary: String
     let audioSizeBytes: Int64
-    let initialPositionSeconds: Double
-    let effectiveConfig: EffectivePlaybackConfig
+    var initialPositionSeconds: Double
+    var effectiveConfig: EffectivePlaybackConfig
     let allowsCellular: Bool
-
-    init(
-        id: String,
-        mediaKind: MediaKind,
-        title: String,
-        subtitle: String,
-        author: String,
-        podcastId: String?,
-        durationSeconds: Double,
-        sampleRateHz: Int,
-        integratedLufs: Double?,
-        chapters: [MediaChapter],
-        skipSegments: [SkipSegment],
-        mediaKey: String?,
-        remoteAudioURL: URL?,
-        coverKey: String?,
-        artworkURL: URL?,
-        fallbackArtworkURL: URL? = nil,
-        pdfKey: String?,
-        transcriptKey: String?,
-        summary: String,
-        audioSizeBytes: Int64,
-        initialPositionSeconds: Double,
-        effectiveConfig: EffectivePlaybackConfig,
-        allowsCellular: Bool
-    ) {
-        self.id = id
-        self.mediaKind = mediaKind
-        self.title = title
-        self.subtitle = subtitle
-        self.author = author
-        self.podcastId = podcastId
-        self.durationSeconds = durationSeconds
-        self.sampleRateHz = sampleRateHz
-        self.integratedLufs = integratedLufs
-        self.chapters = chapters
-        self.skipSegments = skipSegments
-        self.mediaKey = mediaKey
-        self.remoteAudioURL = remoteAudioURL
-        self.coverKey = coverKey
-        self.artworkURL = artworkURL
-        self.fallbackArtworkURL = fallbackArtworkURL
-        self.pdfKey = pdfKey
-        self.transcriptKey = transcriptKey
-        self.summary = summary
-        self.audioSizeBytes = audioSizeBytes
-        self.initialPositionSeconds = initialPositionSeconds
-        self.effectiveConfig = effectiveConfig
-        self.allowsCellular = allowsCellular
-    }
 
     var artworkKeys: [String] {
         ArtworkKeys.ordered([coverKey, artworkURL?.absoluteString, fallbackArtworkURL?.absoluteString])

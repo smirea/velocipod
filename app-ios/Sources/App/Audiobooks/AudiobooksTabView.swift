@@ -189,19 +189,10 @@ struct AudiobooksTabView: View {
     }
 
     private var filterChips: some View {
-        var counts: [AudiobookFilter: Int] = [.all: entries.count]
-        for entry in entries {
-            if entry.isInProgress { counts[.inProgress, default: 0] += 1 }
-            if entry.isDownloaded { counts[.downloaded, default: 0] += 1 }
-            if entry.isUnstarted { counts[.unstarted, default: 0] += 1 }
-            if entry.isFinished { counts[.finished, default: 0] += 1 }
-            if entry.isArchived { counts[.archived, default: 0] += 1 }
-            if !entry.book.series.isEmpty { counts[.series, default: 0] += 1 }
-        }
-        return ScrollView(.horizontal, showsIndicators: false) {
+        ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(AudiobookFilter.allCases) { option in
-                    FilterChip(label: option.label, count: counts[option, default: 0], isSelected: filter == option) {
+                    FilterChip(label: option.label, count: entries.count(where: option.includes), isSelected: filter == option) {
                         withAnimation(.snappy) { filter = option }
                     }
                 }

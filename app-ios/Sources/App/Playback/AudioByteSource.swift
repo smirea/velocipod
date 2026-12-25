@@ -157,7 +157,7 @@ final class LocalFileByteSource: AudioByteSource, @unchecked Sendable {
         mReserved: 0
     )
 
-    private static func typeHint(for url: URL) -> AudioFileTypeID {
+    static func typeHint(for url: URL) -> AudioFileTypeID {
         switch url.pathExtension.lowercased() {
         case "m4b": return kAudioFileM4BType
         case "m4a", "mp4", "aac": return kAudioFileM4AType

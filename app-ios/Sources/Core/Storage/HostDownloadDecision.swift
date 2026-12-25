@@ -184,8 +184,8 @@ struct HostPendingEpisodeInput: Equatable, Hashable, Sendable {
     let showTitle: String
     let publishedAt: Date
     let isSubscribedShow: Bool
-    let allowsCellular: Bool
-    let adSkippingEnabled: Bool?
+    var allowsCellular: Bool = false
+    var adSkippingEnabled: Bool? = nil
     let isDownloadedLocally: Bool
     let localAudioSource: LocalAudioSource?
     let localAudioHash: String?
@@ -196,44 +196,6 @@ struct HostPendingEpisodeInput: Equatable, Hashable, Sendable {
     let mirrorAudioHash: String?
     let mirrorError: String?
     let mirrorUpdatedAt: Date?
-
-    init(
-        id: String,
-        title: String,
-        showTitle: String,
-        publishedAt: Date,
-        isSubscribedShow: Bool,
-        allowsCellular: Bool = false,
-        adSkippingEnabled: Bool? = nil,
-        isDownloadedLocally: Bool,
-        localAudioSource: LocalAudioSource?,
-        localAudioHash: String?,
-        isInProgress: Bool,
-        isFinished: Bool,
-        isArchived: Bool,
-        mirrorStatus: MirrorStatus?,
-        mirrorAudioHash: String?,
-        mirrorError: String?,
-        mirrorUpdatedAt: Date?
-    ) {
-        self.id = id
-        self.title = title
-        self.showTitle = showTitle
-        self.publishedAt = publishedAt
-        self.isSubscribedShow = isSubscribedShow
-        self.allowsCellular = allowsCellular
-        self.adSkippingEnabled = adSkippingEnabled
-        self.isDownloadedLocally = isDownloadedLocally
-        self.localAudioSource = localAudioSource
-        self.localAudioHash = localAudioHash
-        self.isInProgress = isInProgress
-        self.isFinished = isFinished
-        self.isArchived = isArchived
-        self.mirrorStatus = mirrorStatus
-        self.mirrorAudioHash = mirrorAudioHash
-        self.mirrorError = mirrorError
-        self.mirrorUpdatedAt = mirrorUpdatedAt
-    }
 
     /// Observes only episodes that are actively processing, queued, failed, or downloaded from RSS with ads.
     static let candidates = DatabaseQuery<[HostPendingEpisodeInput]>([]) { db in
@@ -360,66 +322,6 @@ struct HostNoticeState: Equatable, Sendable {
     var failedMirrorEpisodeIds: [String] = []
 
     static let none = HostNoticeState()
-
-    static func evaluate(
-        host: HostStatus?,
-        localMedia: [String: LocalMedia],
-        states: [String: MediaState],
-        mirrors: [String: EpisodeMirror],
-        episodes: [String: Episode] = [:],
-        podcasts: [String: Podcast] = [:],
-        settings: AppSettings,
-        hostReachable: Bool,
-        lastHostError: String?
-    ) -> HostNoticeState {
-        var upgradeable: [String] = []
-        var keptInProgress: [String] = []
-        for row in localMedia.values.sorted(by: { $0.mediaId < $1.mediaId }) {
-            guard row.mediaKind == .episode, row.state == .downloaded, row.audioSource == .origin else { continue }
-            let podcast = episodes[row.mediaId].flatMap { podcasts[$0.podcastId] }
-            guard settings.skipsAds(for: podcast) else { continue }
-            let state = states[row.mediaId]
-            guard state?.isFinished != true, state?.isArchived != true else { continue }
-            let mirror = mirrors[row.mediaId]
-            if HostDownloadDecision.isConfirmedInProgressDAI(
-                isInProgress: state?.isInProgress ?? false,
-                localAudioHash: row.audioHash,
-                mirrorStatus: mirror?.status,
-                mirrorAudioHash: mirror?.audioHash
-            ) {
-                keptInProgress.append(row.mediaId)
-            } else {
-                upgradeable.append(row.mediaId)
-            }
-        }
-
-        let failedIds = mirrors.values
-            .filter { mirror in
-                guard mirror.status == .failed else { return false }
-                let podcast = episodes[mirror.id].flatMap { podcasts[$0.podcastId] }
-                guard settings.skipsAds(for: podcast) else { return false }
-                let state = states[mirror.id]
-                return state?.isFinished != true && state?.isArchived != true
-            }
-            .map(\.id)
-            .sorted()
-
-        let anyAdSkippingEnabled = settings.host.adSkippingEnabled
-            || podcasts.values.contains { $0.isSubscribed && $0.overrides.adSkipping == true }
-            || !upgradeable.isEmpty
-            || !keptInProgress.isEmpty
-            || !failedIds.isEmpty
-
-        return evaluate(
-            host: host,
-            upgradeableFallbackIds: upgradeable,
-            keptInProgressFallbackIds: keptInProgress,
-            failedMirrorIds: failedIds,
-            adSkippingEnabled: anyAdSkippingEnabled,
-            hostReachable: hostReachable,
-            lastHostError: lastHostError
-        )
-    }
 
     static func evaluate(
         host: HostStatus?,

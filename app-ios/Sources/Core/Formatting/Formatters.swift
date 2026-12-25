@@ -37,6 +37,16 @@ enum Formatters {
         ByteCountFormatter.string(fromByteCount: max(0, count), countStyle: .file)
     }
 
+    /// For the storage budgets and floors, which are binary multiples labelled as whole GB or TB.
+    static func gigabytes(_ bytes: Int64) -> String {
+        if bytes >= 1_099_511_627_776 {
+            let tb = Double(bytes) / 1_099_511_627_776
+            return "\(tb.formatted(.number.precision(.fractionLength(0...1)))) TB"
+        }
+        let gb = Double(bytes) / 1_073_741_824
+        return "\(gb.formatted(.number.precision(.fractionLength(0...1)))) GB"
+    }
+
     static func speed(_ rate: Double) -> String {
         let hundredths = Int((rate * 100).rounded())
         let value = Double(hundredths) / 100.0

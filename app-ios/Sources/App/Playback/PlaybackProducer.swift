@@ -114,7 +114,6 @@ final class PlaybackProducer: @unchecked Sendable {
             smartSpeed.strength = item.config.smartSpeed
             voiceBoost = item.config.voiceBoost ? StaticLUFSVoiceBoost(measuredLUFS: item.measuredLUFS) : nil
             gainBits.store(voiceBoost?.appliedGainDB.bitPattern ?? 0, ordering: .relaxed)
-            failed = false
             restart(at: startFrame, flushToken: flushToken)
         }
     }

@@ -174,7 +174,6 @@ enum ChapterParser {
         case 0: decoded = String(data: content, encoding: .isoLatin1) ?? ""
         case 1: decoded = String(data: content, encoding: .utf16) ?? ""
         case 2: decoded = String(data: content, encoding: .utf16BigEndian) ?? ""
-        case 3: decoded = String(decoding: content, as: UTF8.self)
         default: decoded = String(decoding: content, as: UTF8.self)
         }
         return decoded.trimmingCharacters(in: CharacterSet(charactersIn: "\0").union(.whitespacesAndNewlines))

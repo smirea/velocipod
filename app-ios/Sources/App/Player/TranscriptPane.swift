@@ -53,7 +53,7 @@ struct TranscriptPane: View {
 
     private func reader(_ loaded: Loaded) -> some View {
         let active = loaded.transcript.sentenceIndex(at: session.snapshot.currentTimeSeconds)
-        let activeParagraph = active.flatMap { index in Self.paragraph(containing: index, in: loaded.paragraphs) }
+        let activeParagraph = active.flatMap { index in loaded.paragraphs.last { $0.sentences.lowerBound <= index } }
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
@@ -126,16 +126,6 @@ struct TranscriptPane: View {
             }
             .animation(.default, value: following)
         }
-    }
-
-    private static func paragraph(containing sentence: Int, in paragraphs: [Transcript.Paragraph]) -> Transcript.Paragraph? {
-        var low = 0
-        var high = paragraphs.count
-        while low < high {
-            let mid = (low + high) / 2
-            if paragraphs[mid].sentences.lowerBound <= sentence { low = mid + 1 } else { high = mid }
-        }
-        return low == 0 ? nil : paragraphs[low - 1]
     }
 }
 

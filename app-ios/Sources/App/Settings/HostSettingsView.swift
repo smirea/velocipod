@@ -117,19 +117,9 @@ struct HostSettingsView: View {
         store.updateSettings { change(&$0.host) }
     }
 
-    private static func gigabytes(_ bytes: Int64) -> String {
-        if bytes >= 1_099_511_627_776 {
-            let tb = Double(bytes) / 1_099_511_627_776
-            return "\(tb.formatted(.number.precision(.fractionLength(0...1)))) TB"
-        }
-        let gb = Double(bytes) / 1_073_741_824
-        return "\(gb.formatted(.number.precision(.fractionLength(0...1)))) GB"
-    }
-
     private static func effortLabel(_ raw: String) -> String {
         switch raw.lowercased() {
         case "xhigh": "Extra High"
-        case "default": "Default"
         default: raw.capitalized
         }
     }
@@ -253,9 +243,9 @@ struct HostSettingsView: View {
                 .feedback("DriveUsageBar", data: (archive: archive, other: other, free: free))
 
                 HStack(spacing: 14) {
-                    driveLegend("Velocipod", bytes: archive, color: Theme.podcastAccent)
-                    driveLegend("Other", bytes: other, color: Theme.textTertiary.opacity(0.45))
-                    driveLegend("Free", bytes: free, color: Theme.separator)
+                    StorageLegend(title: "Velocipod", bytes: archive, color: Theme.podcastAccent)
+                    StorageLegend(title: "Other", bytes: other, color: Theme.textTertiary.opacity(0.45))
+                    StorageLegend(title: "Free", bytes: free, color: Theme.separator)
                 }
             } else {
                 Label(
@@ -271,17 +261,6 @@ struct HostSettingsView: View {
         .feedback("DriveCard", data: driveTitle)
     }
 
-    private func driveLegend(_ title: String, bytes: Int64, color: Color) -> some View {
-        HStack(spacing: 6) {
-            Circle().fill(color).frame(width: 8, height: 8).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(title).font(AppFont.rowDetail).foregroundStyle(Theme.textSecondary)
-                Text(Formatters.bytes(bytes)).font(AppFont.chip).monospacedDigit()
-            }
-        }
-        .accessibilityElement(children: .combine)
-    }
-
     private var capCard: some View {
         StorageCard(
             title: "External Drive Cap",
@@ -293,7 +272,7 @@ struct HostSettingsView: View {
                     set: { value in updateHost { $0.storageCapBytes = value } }
                 )) {
                     ForEach(Self.driveCaps, id: \.self) { cap in
-                        Text(cap.map(Self.gigabytes) ?? "Unlimited").tag(cap)
+                        Text(cap.map(Formatters.gigabytes) ?? "Unlimited").tag(cap)
                     }
                 }
                 .labelsHidden()
@@ -305,7 +284,7 @@ struct HostSettingsView: View {
                     set: { value in updateHost { $0.freeSpaceFloorBytes = value } }
                 )) {
                     ForEach(Self.freeFloors, id: \.self) { floor in
-                        Text(Self.gigabytes(floor)).tag(floor)
+                        Text(Formatters.gigabytes(floor)).tag(floor)
                     }
                 }
                 .labelsHidden()

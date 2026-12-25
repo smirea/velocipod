@@ -129,31 +129,40 @@ struct HostDownloadDecisionTests {
         ])
     }
 
-    @Test("Settings notice activates for unmounted drive or fallback episodes and clears once upgraded")
-    func settingsNoticeState() {
-        let settings = AppSettings()
-        let fallbackLocal = [
-            "ep-1": LocalMedia(mediaId: "ep-1", mediaKind: .episode, state: .downloaded, audioSource: .origin),
-        ]
+    /// The notice the app shows for this host and these rows, through the query it observes.
+    @MainActor
+    private func notice(
+        host: HostStatus,
+        locals: [LocalMedia] = [],
+        states: [MediaState] = [],
+        mirrors: [EpisodeMirror] = [],
+        hostReachable: Bool = true,
+        lastHostError: String? = nil
+    ) async throws -> HostNoticeState {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "velocipod-notice-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try LocalStore(unsyncedAt: dir.appending(path: "test.sqlite"))
+        store.put(host)
+        store.put(Podcast(id: "show-1", feedUrl: "https://a.test/feed", title: "Subscribed", isSubscribed: true))
+        for id in Set(locals.map(\.mediaId) + mirrors.map(\.id)) { store.put(makeEpisode(id: id)) }
+        locals.forEach { store.saveLocalMedia($0) }
+        states.forEach { store.put($0) }
+        mirrors.forEach { store.put($0) }
+        try await store.write { _ in }.value
+        let snapshot = try store.readBlocking { try HostNoticeSnapshot.current.fetch($0) }
+        return snapshot.evaluate(hostReachable: hostReachable, lastHostError: lastHostError)
+    }
 
-        let disconnected = HostNoticeState.evaluate(
-            host: makeHost(mounted: false),
-            localMedia: [:],
-            states: [:],
-            mirrors: [:],
-            settings: settings,
-            hostReachable: true,
-            lastHostError: nil
-        )
+    @MainActor
+    @Test("Settings notice activates for unmounted drive or fallback episodes and clears once upgraded")
+    func settingsNoticeState() async throws {
+        let disconnected = try await notice(host: makeHost(mounted: false))
         #expect(disconnected.hasWarning)
         #expect(disconnected.badgeText == "!")
 
-        let withFallback = HostNoticeState.evaluate(
+        let withFallback = try await notice(
             host: makeHost(mounted: true),
-            localMedia: fallbackLocal,
-            states: [:],
-            mirrors: [:],
-            settings: settings,
+            locals: [LocalMedia(mediaId: "ep-1", mediaKind: .episode, state: .downloaded, audioSource: .origin)],
             hostReachable: false,
             lastHostError: "Timed out"
         )
@@ -161,17 +170,10 @@ struct HostDownloadDecisionTests {
         #expect(withFallback.badgeText == "1")
         #expect(withFallback.fallbackEpisodeIds == ["ep-1"])
 
-        let upgradedLocal = [
-            "ep-1": LocalMedia(mediaId: "ep-1", mediaKind: .episode, state: .downloaded, audioSource: .mirror),
-        ]
-        let clean = HostNoticeState.evaluate(
+        let clean = try await notice(
             host: makeHost(mounted: true),
-            localMedia: upgradedLocal,
-            states: [:],
-            mirrors: ["ep-1": makeMirror()],
-            settings: settings,
-            hostReachable: true,
-            lastHostError: nil
+            locals: [LocalMedia(mediaId: "ep-1", mediaKind: .episode, state: .downloaded, audioSource: .mirror)],
+            mirrors: [makeMirror()]
         )
         #expect(!clean.hasWarning)
         #expect(clean.badgeText == nil)
@@ -292,61 +294,33 @@ struct HostDownloadDecisionTests {
         #expect(unreachable.isEmpty)
     }
 
+    @MainActor
     @Test("Confirmed in-progress DAI fallbacks do not raise a warning badge on their own, while unhashed fallbacks and failed mirrors do")
-    func noticeSeparatesConfirmedInProgressDAIFromActionableIssues() {
-        let settings = AppSettings()
+    func noticeSeparatesConfirmedInProgressDAIFromActionableIssues() async throws {
         let host = makeHost()
 
-        let confirmedDAI = HostNoticeState.evaluate(
+        let confirmedDAI = try await notice(
             host: host,
-            localMedia: [
-                "ep-dai": LocalMedia(mediaId: "ep-dai", mediaKind: .episode, state: .downloaded, audioSource: .origin, audioHash: "local-dai-hash"),
-            ],
-            states: [
-                "ep-dai": MediaState(id: "ep-dai", mediaKind: .episode, positionSeconds: 300),
-            ],
-            mirrors: [
-                "ep-dai": makeMirror(id: "ep-dai", status: .ready, hash: "host-canonical-hash"),
-            ],
-            settings: settings,
-            hostReachable: true,
-            lastHostError: nil
+            locals: [LocalMedia(mediaId: "ep-dai", mediaKind: .episode, state: .downloaded, audioSource: .origin, audioHash: "local-dai-hash")],
+            states: [MediaState(id: "ep-dai", mediaKind: .episode, positionSeconds: 300)],
+            mirrors: [makeMirror(id: "ep-dai", status: .ready, hash: "host-canonical-hash")]
         )
         #expect(!confirmedDAI.hasWarning)
         #expect(confirmedDAI.badgeText == nil)
         #expect(confirmedDAI.keptInProgressFallbackEpisodeIds == ["ep-dai"])
         #expect(confirmedDAI.upgradeableFallbackEpisodeIds.isEmpty)
 
-        let unhashedInProgress = HostNoticeState.evaluate(
+        let unhashedInProgress = try await notice(
             host: host,
-            localMedia: [
-                "ep-prehost": LocalMedia(mediaId: "ep-prehost", mediaKind: .episode, state: .downloaded, audioSource: .origin, audioHash: nil),
-            ],
-            states: [
-                "ep-prehost": MediaState(id: "ep-prehost", mediaKind: .episode, positionSeconds: 300),
-            ],
-            mirrors: [
-                "ep-prehost": makeMirror(id: "ep-prehost", status: .ready, hash: "host-canonical-hash"),
-            ],
-            settings: settings,
-            hostReachable: true,
-            lastHostError: nil
+            locals: [LocalMedia(mediaId: "ep-prehost", mediaKind: .episode, state: .downloaded, audioSource: .origin, audioHash: nil)],
+            states: [MediaState(id: "ep-prehost", mediaKind: .episode, positionSeconds: 300)],
+            mirrors: [makeMirror(id: "ep-prehost", status: .ready, hash: "host-canonical-hash")]
         )
         #expect(unhashedInProgress.hasWarning)
         #expect(unhashedInProgress.badgeText == "1")
         #expect(unhashedInProgress.upgradeableFallbackEpisodeIds == ["ep-prehost"])
 
-        let failedOnly = HostNoticeState.evaluate(
-            host: host,
-            localMedia: [:],
-            states: [:],
-            mirrors: [
-                "ep-fail": makeMirror(id: "ep-fail", status: .failed),
-            ],
-            settings: settings,
-            hostReachable: true,
-            lastHostError: nil
-        )
+        let failedOnly = try await notice(host: host, mirrors: [makeMirror(id: "ep-fail", status: .failed)])
         #expect(failedOnly.hasWarning)
         #expect(failedOnly.badgeText == "1")
         #expect(failedOnly.failedMirrorEpisodeIds == ["ep-fail"])
