@@ -25,10 +25,6 @@ pre-commit:
           - name: swift-lint
             glob: "*.swift"
             run: bun app-ios/scripts/lint-swift.ts {staged_files}
-          - name: swift-test
-            root: app-ios/
-            glob: "*.swift"
-            run: unset $(git rev-parse --local-env-vars); p=/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing; if [ "$(xcode-select -p 2>/dev/null)" = "/Library/Developer/CommandLineTools" ] && [ -d "$p" ]; then swift test --quiet -Xswiftc -plugin-path -Xswiftc "$p"; else swift test --quiet; fi
 
 pre-push:
   commands:
@@ -37,3 +33,9 @@ pre-push:
     # The same check as CI's "Changelog entry" job, so a missing entry fails before the PR opens.
     changelog:
       run: bun --no-env-file scripts/changelog.ts check --base "$(git merge-base HEAD origin/master)"
+    # Core's tests run on the Mac with no simulator, and nothing in CI repeats them. The first run in a new worktree also
+    # compiles the package.
+    swift-test:
+      root: app-ios/
+      glob: "*.swift"
+      run: unset $(git rev-parse --local-env-vars); p=/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing; if [ "$(xcode-select -p 2>/dev/null)" = "/Library/Developer/CommandLineTools" ] && [ -d "$p" ]; then swift test --quiet -Xswiftc -plugin-path -Xswiftc "$p"; else swift test --quiet; fi

@@ -78,5 +78,5 @@
 
 # Logic and Tests
 
-- `app-ios/Sources/Core` contains pure Swift logic with no UI or device framework imports (enforced by `bun app-ios/scripts/lint-swift.ts`). Xcode compiles `Sources/Core` directly into the `App` target (no `import Core` or `public` boilerplate), while `app-ios/Package.swift` builds `Core` + `CoreTests` so `cd app-ios && swift test` runs in ~1 second on macOS with no simulator.
+- `app-ios/Sources/Core` contains pure Swift logic with no UI or device framework imports (enforced by `bun app-ios/scripts/lint-swift.ts`). Xcode compiles `Sources/Core` directly into the `App` target (no `import Core` or `public` boilerplate), while `app-ios/Package.swift` builds `Core` + `CoreTests` so `cd app-ios && swift test` runs in ~1 second on macOS with no simulator. The pre-push hook runs it when the push changes a Swift file; CI never does.
 - Follow the `tests` skill: commit tests only for decided business rules, invariants, and contracts that run in milliseconds in-process.
