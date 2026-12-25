@@ -1,4 +1,4 @@
-import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { createWriteStream, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import type { TranscriptSegment, TranscriptWord } from "../../scripts/transcripts";
 import type { CandidateAdSpan, SkipSegment } from "./types";
@@ -185,9 +185,7 @@ export async function refineSkipSegments(
     const endSentence = sentences[endIdx]!;
 
     let startSeconds: number;
-    if (startIdx === 0 && startSentence[0] <= 5.0) {
-      startSeconds = 0;
-    } else if (startIdx === 0) {
+    if (startIdx === 0) {
       startSeconds = 0;
     } else {
       const prevSentence = sentences[startIdx - 1]!;
@@ -324,7 +322,6 @@ export async function downloadAudioToFile(
     rmSync(tempPath, { force: true });
     throw new Error(`Downloaded 0 bytes from ${url}`);
   }
-  if (existsSync(destinationPath)) rmSync(destinationPath, { force: true });
   renameSync(tempPath, destinationPath);
   return { sizeBytes, sha256: hasher.digest("hex") };
 }

@@ -29,6 +29,12 @@ export function run(
   return (result.stdout ?? "").trim();
 }
 
+export async function sha256File(path: string): Promise<string> {
+  const hasher = new Bun.CryptoHasher("sha256");
+  for await (const chunk of Bun.file(path).stream()) hasher.update(chunk);
+  return hasher.digest("hex");
+}
+
 /** Deterministic RFC 9562 UUIDv8 hashed from source keys so re-imports converge on one row id. */
 export function hashedId(...parts: (string | number)[]): string {
   const hex = new Bun.CryptoHasher("sha256").update(JSON.stringify(parts)).digest("hex");

@@ -542,16 +542,7 @@ export function createPodcastHandler(deps: PodcastDeps = {}) {
         changes.push(db.patch("podcasts", id, { isSubscribed: true, updatedAt: now }));
       }
       if (item.overcastId) idByOvercast.set(item.overcastId, id);
-      const seeds = item.episodes
-        .filter((episode) => episode.played || episode.progressSeconds > 0)
-        .map((episode) => ({
-          enclosureUrl: episode.enclosureUrl,
-          title: episode.title,
-          publishedAt: episode.publishedAt,
-          played: episode.played,
-          progressSeconds: episode.progressSeconds,
-          userUpdatedAt: episode.userUpdatedAt,
-        }));
+      const seeds = item.episodes.filter((episode) => episode.played || episode.progressSeconds > 0);
       if (seeds.length) seedsByPodcast.set(id, seeds);
     }
 

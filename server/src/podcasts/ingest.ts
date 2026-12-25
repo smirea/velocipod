@@ -1,4 +1,5 @@
 import type { Db, RowOf } from "../db";
+import type { OpmlEpisode } from "./opml";
 import type { FeedItem } from "./rss";
 
 export const LATEST_EPISODES = 25;
@@ -8,14 +9,7 @@ type EpisodeRow = RowOf<"episodes">;
 type PodcastRow = RowOf<"podcasts">;
 
 /** Overcast progress carried over from an OPML import until the feed is first fetched. */
-export type EpisodeSeed = {
-  enclosureUrl: string;
-  title: string;
-  publishedAt: string | null;
-  played: boolean;
-  progressSeconds: number;
-  userUpdatedAt: string | null;
-};
+export type EpisodeSeed = OpmlEpisode;
 
 const encoder = new TextEncoder();
 

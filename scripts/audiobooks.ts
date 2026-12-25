@@ -16,7 +16,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { DEV_OWNER_TOKEN } from "../server/src/config";
 import { localBucket } from "../server/src/local-bucket";
-import { envValues, hashedId } from "./lib";
+import { envValues, hashedId, sha256File } from "./lib";
 
 const REPO = resolve(import.meta.dir, "..");
 const DATA_DIR = join(REPO, ".data");
@@ -247,12 +247,6 @@ function readAtoms(path: string): Atom[] {
   } finally {
     closeSync(fd);
   }
-}
-
-async function sha256File(path: string): Promise<string> {
-  const hasher = new Bun.CryptoHasher("sha256");
-  for await (const chunk of Bun.file(path).stream()) hasher.update(chunk);
-  return hasher.digest("hex");
 }
 
 function contentType(path: string): string {

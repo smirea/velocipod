@@ -1,6 +1,7 @@
-import { createReadStream, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
+import { sha256File } from "../../scripts/lib";
 import { ensureCli, transcribeAudioFile, type TranscriptFile, type TranscriptWord } from "../../scripts/transcripts";
 import { DEV_OWNER_TOKEN } from "../../server/src/config";
 import { HOST_STATUS_ID } from "../../shared/db/schema";
@@ -22,7 +23,7 @@ import {
   safeId,
 } from "./storage";
 import { HostSyncStore } from "./sync";
-import type { HarnessInfo, HostSettings, HostStatusRecord, SyncedEpisode } from "./types";
+import type { EpisodeMirrorRecord, HarnessInfo, HostSettings, HostStatusRecord, SyncedEpisode } from "./types";
 
 function isLoopbackUrl(rawUrl: string): boolean {
   try {
@@ -47,14 +48,6 @@ async function detectTailscaleEndpoint(port: number): Promise<string | null> {
   }
 }
 
-async function sha256File(filePath: string): Promise<string> {
-  const hasher = new Bun.CryptoHasher("sha256");
-  const stream = createReadStream(filePath);
-  for await (const chunk of stream) {
-    hasher.update(chunk as Uint8Array);
-  }
-  return hasher.digest("hex");
-}
 
 function resolveHarnessChoice(
   settings: HostSettings,
@@ -73,6 +66,28 @@ function resolveHarnessChoice(
     ? settings.reasoningEffort
     : matchedModel.defaultEffort ?? matchedModel.reasoningEfforts[0] ?? "medium";
   return { harness: active.id, model: matchedModel.id, reasoningEffort: effort };
+}
+
+/** A mirror row with a new status, keeping what is already known about its archived audio. */
+function mirrorRecord(
+  id: string,
+  existing: EpisodeMirrorRecord | undefined,
+  episodeDuration: number,
+  changes: Pick<EpisodeMirrorRecord, "status" | "updatedAt"> & Partial<EpisodeMirrorRecord>,
+): EpisodeMirrorRecord {
+  return {
+    id,
+    audioSizeBytes: existing?.audioSizeBytes ?? 0,
+    audioHash: existing?.audioHash ?? "",
+    durationSeconds: existing?.durationSeconds ?? episodeDuration,
+    integratedLufs: existing?.integratedLufs ?? null,
+    skipSegments: existing?.skipSegments ?? [],
+    hasTranscript: existing?.hasTranscript ?? false,
+    processedWith: existing?.processedWith ?? "",
+    processedAt: existing?.processedAt ?? null,
+    error: null,
+    ...changes,
+  };
 }
 
 async function main() {
@@ -193,20 +208,7 @@ async function main() {
     const tmpDir = join(archiveDir, "tmp");
 
     processingEpisodeId = episode.id;
-    store.upsertMirror({
-      id: episode.id,
-      status: "processing",
-      audioSizeBytes: existingMirror?.audioSizeBytes ?? 0,
-      audioHash: existingMirror?.audioHash ?? "",
-      durationSeconds: existingMirror?.durationSeconds ?? episode.durationSeconds,
-      integratedLufs: existingMirror?.integratedLufs ?? null,
-      skipSegments: existingMirror?.skipSegments ?? [],
-      hasTranscript: existingMirror?.hasTranscript ?? false,
-      processedWith: existingMirror?.processedWith ?? "",
-      processedAt: existingMirror?.processedAt ?? null,
-      error: null,
-      updatedAt: now,
-    });
+    store.upsertMirror(mirrorRecord(episode.id, existingMirror, episode.durationSeconds, { status: "processing", updatedAt: now }));
     publishStatus();
 
     const startedMs = performance.now();
@@ -338,20 +340,14 @@ async function main() {
       requestedIds.delete(episode.id);
       lastError = `Failed "${episode.title}": ${message}`;
       console.error(`[host] ${lastError}`);
-      store.upsertMirror({
-        id: episode.id,
-        status: "failed",
-        audioSizeBytes: existingMirror?.audioSizeBytes ?? 0,
-        audioHash: existingMirror?.audioHash ?? "",
-        durationSeconds: existingMirror?.durationSeconds ?? episode.durationSeconds,
-        integratedLufs: existingMirror?.integratedLufs ?? null,
-        skipSegments: existingMirror?.skipSegments ?? [],
-        hasTranscript: existsSync(paths.transcript),
-        processedWith: existingMirror?.processedWith ?? "",
-        processedAt: existingMirror?.processedAt ?? null,
-        error: message.slice(0, 400),
-        updatedAt: new Date().toISOString(),
-      });
+      store.upsertMirror(
+        mirrorRecord(episode.id, existingMirror, episode.durationSeconds, {
+          status: "failed",
+          hasTranscript: existsSync(paths.transcript),
+          error: message.slice(0, 400),
+          updatedAt: new Date().toISOString(),
+        }),
+      );
     } finally {
       processingEpisodeId = null;
       publishStatus();
@@ -414,20 +410,7 @@ async function main() {
         for (const id of pendingSync.toMarkPending) {
           const ep = episodesById.get(id);
           const existing = mirrors.get(id);
-          store.upsertMirror({
-            id,
-            status: "pending",
-            audioSizeBytes: existing?.audioSizeBytes ?? 0,
-            audioHash: existing?.audioHash ?? "",
-            durationSeconds: existing?.durationSeconds ?? ep?.durationSeconds ?? 0,
-            integratedLufs: existing?.integratedLufs ?? null,
-            skipSegments: existing?.skipSegments ?? [],
-            hasTranscript: existing?.hasTranscript ?? false,
-            processedWith: existing?.processedWith ?? "",
-            processedAt: existing?.processedAt ?? null,
-            error: null,
-            updatedAt: pendingAt,
-          });
+          store.upsertMirror(mirrorRecord(id, existing, ep?.durationSeconds ?? 0, { status: "pending", updatedAt: pendingAt }));
         }
         for (const id of pendingSync.toDeletePending) {
           store.deleteMirror(id);
@@ -472,20 +455,9 @@ async function main() {
       const existing = store.readMirrors().get(episodeId);
       const ep = store.readEpisodes().find((e) => e.id === episodeId);
       if (ep && existing?.status !== "ready" && existing?.status !== "processing" && existing?.status !== "pending") {
-        store.upsertMirror({
-          id: episodeId,
-          status: "pending",
-          audioSizeBytes: existing?.audioSizeBytes ?? 0,
-          audioHash: existing?.audioHash ?? "",
-          durationSeconds: existing?.durationSeconds ?? ep.durationSeconds,
-          integratedLufs: existing?.integratedLufs ?? null,
-          skipSegments: existing?.skipSegments ?? [],
-          hasTranscript: existing?.hasTranscript ?? false,
-          processedWith: existing?.processedWith ?? "",
-          processedAt: existing?.processedAt ?? null,
-          error: null,
-          updatedAt: new Date().toISOString(),
-        });
+        store.upsertMirror(
+          mirrorRecord(episodeId, existing, ep.durationSeconds, { status: "pending", updatedAt: new Date().toISOString() }),
+        );
         if (working) {
           queueDepth = Math.max(queueDepth + 1, requestedIds.size);
           publishStatus();

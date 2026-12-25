@@ -1,5 +1,5 @@
 import type { R2Bucket, R2Object, R2ObjectBody } from "@cloudflare/workers-types";
-import { errorResponse } from "./http";
+import { errorResponse, parseRange } from "./http";
 
 /**
  * Streams immutable private media (`.m4b`, `.jpg`, `.pdf`, transcript `.json`) from R2 behind the owner bearer token.
@@ -20,27 +20,6 @@ function guessContentType(key: string): string {
   if (lower.endsWith(".pdf")) return "application/pdf";
   if (lower.endsWith(".json")) return "application/json";
   return "application/octet-stream";
-}
-
-function parseRangeHeader(header: string | null, totalSize: number): { offset: number; length: number } | "invalid" | null {
-  if (!header) return null;
-  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
-  if (!match) return "invalid";
-  const [, startStr, endStr] = match;
-  if (!startStr && !endStr) return "invalid";
-  if (!startStr && endStr) {
-    const suffix = Number(endStr);
-    if (!Number.isSafeInteger(suffix) || suffix <= 0) return "invalid";
-    const length = Math.min(totalSize, suffix);
-    return { offset: totalSize - length, length };
-  }
-  const offset = Number(startStr);
-  const end = endStr ? Number(endStr) : totalSize - 1;
-  if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(end) || offset < 0 || offset >= totalSize || end < offset) {
-    return "invalid";
-  }
-  const clampedEnd = Math.min(end, totalSize - 1);
-  return { offset, length: clampedEnd - offset + 1 };
 }
 
 export async function mediaRoute(request: Request, bucket: R2Bucket): Promise<Response> {
@@ -93,27 +72,22 @@ export async function mediaRoute(request: Request, bucket: R2Bucket): Promise<Re
   if (!headObj) return errorResponse(404, "Media not found");
   const baseHeaders = makeHeaders(headObj);
 
-  const parsedRange = parseRangeHeader(rangeHeader, headObj.size);
-  if (parsedRange === "invalid") {
+  const range = parseRange(rangeHeader, headObj.size);
+  if (range === "invalid") {
     baseHeaders.set("Content-Range", `bytes */${headObj.size}`);
     return new Response(null, { status: 416, headers: baseHeaders });
   }
 
-  const object: R2Object | R2ObjectBody | null = parsedRange
-    ? await bucket.get(rawKey, { range: { offset: parsedRange.offset, length: parsedRange.length } })
+  const length = range ? range.end - range.start + 1 : headObj.size;
+  const object: R2Object | R2ObjectBody | null = range
+    ? await bucket.get(rawKey, { range: { offset: range.start, length } })
     : await bucket.get(rawKey);
 
   if (!object || !("body" in object)) {
     return errorResponse(404, "Media not found");
   }
 
-  if (parsedRange) {
-    const end = parsedRange.offset + parsedRange.length - 1;
-    baseHeaders.set("Content-Range", `bytes ${parsedRange.offset}-${end}/${headObj.size}`);
-    baseHeaders.set("Content-Length", String(parsedRange.length));
-    return new Response(object.body as unknown as ReadableStream, { status: 206, headers: baseHeaders });
-  }
-
-  baseHeaders.set("Content-Length", String(headObj.size));
-  return new Response(object.body as unknown as ReadableStream, { status: 200, headers: baseHeaders });
+  if (range) baseHeaders.set("Content-Range", `bytes ${range.start}-${range.end}/${headObj.size}`);
+  baseHeaders.set("Content-Length", String(length));
+  return new Response(object.body as unknown as ReadableStream, { status: range ? 206 : 200, headers: baseHeaders });
 }

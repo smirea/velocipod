@@ -206,7 +206,7 @@ export type SyncedTable = keyof typeof SYNCED_TABLES;
 
 const stringArray = z.array(z.string());
 const objectRecord = z.record(z.string(), z.unknown());
-const chapterSchema = z.object({
+export const chapterSchema = z.object({
   id: z.number().int().nonnegative(),
   title: z.string(),
   startSeconds: z.number().nonnegative(),

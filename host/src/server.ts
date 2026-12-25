@@ -1,5 +1,6 @@
 import { existsSync, statSync } from "node:fs";
 import { isOwner } from "../../server/src/auth";
+import { parseRange } from "../../server/src/http";
 import { episodeArchivePaths, findExistingAudioPath } from "./storage";
 import type { EpisodeMirrorRecord, HostStatusRecord, SyncedEpisode } from "./types";
 
@@ -13,26 +14,6 @@ export type HostServerDeps = {
   onRequestProcess: (episodeId: string) => void;
   onRefreshHarnesses: () => Promise<HostStatusRecord>;
 };
-
-function parseRange(header: string | null, totalSize: number): { start: number; end: number } | "invalid" | null {
-  if (!header) return null;
-  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
-  if (!match) return "invalid";
-  const [, startStr, endStr] = match;
-  if (!startStr && !endStr) return "invalid";
-  if (!startStr && endStr) {
-    const suffix = Number(endStr);
-    if (!Number.isSafeInteger(suffix) || suffix <= 0) return "invalid";
-    const length = Math.min(totalSize, suffix);
-    return { start: totalSize - length, end: totalSize - 1 };
-  }
-  const start = Number(startStr);
-  const end = endStr ? Number(endStr) : totalSize - 1;
-  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= totalSize || end < start) {
-    return "invalid";
-  }
-  return { start, end: Math.min(end, totalSize - 1) };
-}
 
 function guessAudioContentType(audioUrl: string): string {
   const path = audioUrl.split("?")[0]?.toLowerCase() ?? "";

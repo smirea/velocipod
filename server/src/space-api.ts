@@ -1,14 +1,8 @@
 import { z } from "zod";
+import { chapterSchema } from "../../shared/db/schema";
 import { openDb } from "./db";
 import { ApiError, errorResponse } from "./http";
 import type { Space, SqlDriver } from "sync-engine/core";
-
-const chapterSchema = z.object({
-  id: z.number().int().nonnegative(),
-  title: z.string(),
-  startSeconds: z.number().nonnegative(),
-  endSeconds: z.number().nonnegative(),
-});
 
 const audiobookUpsertSchema = z.object({
   id: z.string().min(1),
